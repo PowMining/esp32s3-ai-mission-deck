@@ -1,0 +1,14 @@
+[Unit]
+Description=AI Mission Deck Bridge (ESP32-S3 + Mimo 720-S)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=__BRIDGE_DIR__
+ExecStart=/usr/bin/env node __BRIDGE_DIR__/index.mjs
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=default.target

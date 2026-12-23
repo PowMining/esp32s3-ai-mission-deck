@@ -1,0 +1,32 @@
+idf_component_register(
+    SRCS
+        "main.c"
+        "deck_config.c"
+        "cloud_sync.c"
+        "mission_state.c"
+        "wifi_portal.c"
+        "web_server.c"
+        "ui_framebuffer.c"
+        "ui_cockpit.c"
+        "mimo_usb_host.c"
+        "battery_mon.c"
+        "ble_battery.c"
+    INCLUDE_DIRS "."
+    REQUIRES
+        usb
+        esp_driver_gpio
+        esp_driver_tsens
+        esp_adc
+        bt
+        esp_timer
+        esp_wifi
+        esp_netif
+        nvs_flash
+        mdns
+        esp_http_server
+        esp_http_client
+        esp-tls
+        mbedtls
+        json
+        app_update
+)

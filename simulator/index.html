@@ -1,0 +1,547 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mimo 720s (800x480) — ESP32-S3 Mission Deck Simulator</title>
+<style>
+:root{
+  color-scheme:dark;
+  --sans:-apple-system,BlinkMacSystemFont,"SF Pro Display","SF Pro Text","Helvetica Neue",sans-serif;
+  --mono:"SF Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  --bg:#000000;--surf:#1c1c1e;--surf2:#2c2c2e;--bd:#3a3a3c;
+  --txt:#f5f5f7;--mut:#98989d;--dim:#636366;
+  --blue:#0a84ff;--blue-dk:#0e2a4a;
+  --green:#30d158;--green-dk:#103a1c;
+  --orange:#ff9f0a;--orange-dk:#4a2e08;
+  --red:#ff453a;--red-dk:#4a1412;
+  --purple:#bf5af2;--purple-dk:#381a4a;
+}
+*{box-sizing:border-box;user-select:none}
+body{
+  margin:0;min-height:100vh;font-family:var(--sans);color:var(--txt);
+  background:radial-gradient(ellipse 80% 60% at 50% 0%,#1a1c24 0%,#09090b 65%);
+  display:flex;flex-direction:column;align-items:center;justify-content:center;padding:20px;gap:16px;
+}
+.toolbar{
+  display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:center;
+  background:rgba(28,28,30,.85);border:1px solid rgba(255,255,255,.12);
+  padding:8px 14px;border-radius:14px;backdrop-filter:blur(16px);font-size:13px;
+}
+.tbtn{
+  border:1px solid rgba(255,255,255,.14);background:rgba(255,255,255,.07);color:#fff;
+  padding:6px 12px;border-radius:9px;font-size:12.5px;font-weight:600;cursor:pointer;
+}
+.tbtn:hover{background:rgba(255,255,255,.15)}
+.tbtn.on{background:var(--blue);border-color:var(--blue)}
+.tbtn.warn{background:var(--orange-dk);border-color:var(--orange);color:var(--orange)}
+
+/* Realistic Mimo 720s 7" Clamshell Bezel */
+.mimo-shell{
+  position:relative;padding:24px 36px 28px 28px;border-radius:26px;
+  background:linear-gradient(145deg,#252528,#141416 60%,#1c1c1f);
+  border:1px solid rgba(255,255,255,.14);
+  box-shadow:0 34px 90px rgba(0,0,0,.85),inset 0 1px 0 rgba(255,255,255,.18);
+}
+.mimo-brand{
+  position:absolute;bottom:7px;left:50%;transform:translateX(-50%);
+  font-size:10px;letter-spacing:.26em;color:rgba(255,255,255,.30);font-weight:700;
+}
+/* Physical Side Buttons (Power, Bright+, Bright-) */
+.hw-btns{
+  position:absolute;right:8px;top:50%;transform:translateY(-50%);
+  display:flex;flex-direction:column;gap:12px;
+}
+.hw-b{
+  width:18px;height:40px;border-radius:6px;border:1px solid rgba(255,255,255,.14);
+  background:#2c2c30;color:rgba(255,255,255,.65);font-size:11px;font-weight:700;
+  cursor:pointer;display:flex;align-items:center;justify-content:center;
+}
+.hw-b:hover{background:#3e3e44;color:#fff}
+
+/* Exact 800x480 LCD Viewport */
+.lcd-wrap{
+  width:800px;height:480px;border-radius:6px;overflow:hidden;position:relative;
+  background:#000;box-shadow:inset 0 0 0 1px rgba(255,255,255,.08);
+}
+.lcd{
+  width:800px;height:480px;background:var(--bg);position:relative;
+  display:flex;flex-direction:column;transition:filter .15s ease;
+}
+
+/* Top Bar (44px) */
+.topbar{
+  height:44px;background:var(--surf);border-bottom:1px solid var(--bd);
+  display:flex;align-items:center;justify-content:space-between;padding:0 14px;flex-shrink:0;
+}
+.tb-left,.tb-right{display:flex;align-items:center;gap:10px}
+.host{font-size:16px;font-weight:700;letter-spacing:-.01em}
+.pill{
+  display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 10px;
+  border-radius:12px;font-size:11px;font-weight:700;font-family:var(--mono);
+}
+.p-live{background:var(--green-dk);color:var(--green)}
+.p-prev{background:var(--blue-dk);color:var(--blue)}
+.p-ai{background:var(--purple-dk);color:var(--txt)}
+.p-wait{background:var(--orange-dk);color:var(--orange);border:1px solid var(--orange)}
+.dot{width:7px;height:7px;border-radius:50%;display:inline-block}
+.clock{font-size:17px;font-weight:700;font-family:var(--mono);margin-left:6px}
+.ip{font-size:11.5px;color:var(--mut);font-family:var(--mono)}
+
+/* Content Area (378px) */
+.body{
+  height:378px;padding:10px 14px;display:none;gap:12px;overflow:hidden;
+}
+.body.on{display:flex}
+.col{display:flex;flex-direction:column;gap:10px;flex:1;min-width:0}
+.card{
+  background:var(--surf);border:1px solid var(--bd);border-radius:16px;padding:12px 14px;
+  display:flex;flex-direction:column;min-height:0;
+}
+.chdr{
+  display:flex;align-items:center;justify-content:space-between;
+  font-size:12px;font-weight:700;color:var(--mut);letter-spacing:.04em;margin-bottom:8px;
+}
+.chdr-l{display:flex;align-items:center;gap:7px}
+.metrics{display:flex;align-items:center;gap:16px;margin-bottom:8px}
+.m-big .k{font-size:10px;color:var(--mut);font-weight:600}
+.m-big .v{font-size:28px;font-weight:700;font-family:var(--mono);line-height:1.1}
+.spark{
+  flex:1;height:46px;background:#000;border:1px solid var(--bd);border-radius:10px;
+  overflow:hidden;display:flex;align-items:flex-end;
+}
+.bar-lbl{font-size:11px;display:flex;justify-content:space-between;margin:4px 0 3px}
+.bar{height:9px;background:#000;border-radius:4px;overflow:hidden}
+.bar > div{height:100%;border-radius:4px}
+
+.svc-grid{display:grid;grid-template-columns:1fr 1fr;gap:5px 12px;font-size:11.5px;margin-bottom:8px}
+.svc-i{display:flex;align-items:center;gap:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sep{height:1px;background:var(--bd);margin:4px 0 6px}
+.sched-i{display:flex;gap:8px;font-size:11.5px;margin-bottom:4px;white-space:nowrap;overflow:hidden}
+
+.ag-card{
+  background:var(--surf2);border:1px solid var(--bd);border-radius:12px;padding:8px 10px;
+  margin-bottom:8px;
+}
+.ag-card.wait{border-color:var(--orange)}
+.ag-top{display:flex;justify-content:space-between;align-items:center;margin-bottom:5px}
+.tag{padding:2px 8px;border-radius:9px;font-size:10px;font-weight:700;font-family:var(--mono)}
+.t-oc{background:var(--orange-dk);color:var(--orange)}
+.t-agy{background:var(--blue-dk);color:var(--blue)}
+.t-run{background:var(--green-dk);color:var(--green)}
+.t-bld{background:var(--blue-dk);color:var(--blue)}
+.t-thk{background:var(--purple-dk);color:var(--purple)}
+.t-wait{background:var(--orange-dk);color:var(--orange)}
+.t-idle{background:var(--surf);color:var(--mut)}
+.ag-title{font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ag-focus{font-size:11px;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px}
+
+/* Bottom Dock (58px) */
+.dock{
+  height:58px;background:var(--surf);border-top:1px solid var(--bd);
+  display:flex;align-items:center;gap:10px;padding:0 14px;flex-shrink:0;
+}
+.dtab{
+  flex:1;height:42px;border-radius:12px;border:1px solid var(--bd);background:var(--surf2);
+  color:var(--mut);font-size:14px;font-weight:700;cursor:pointer;
+  display:flex;align-items:center;justify-content:center;gap:8px;
+}
+.dtab.on{background:var(--blue-dk);border-color:var(--blue);color:var(--txt)}
+.dtab.on svg{color:var(--blue)}
+.dmoon{
+  width:64px;height:42px;border-radius:12px;border:1px solid var(--bd);background:var(--surf2);
+  color:var(--mut);cursor:pointer;display:flex;align-items:center;justify-content:center;
+}
+
+/* Settings Quick Controls */
+.b-row{display:flex;gap:8px;margin-bottom:10px}
+.sq-btn{
+  width:64px;height:48px;border-radius:12px;border:1px solid var(--bd);background:var(--surf2);
+  color:var(--txt);font-size:20px;font-weight:700;cursor:pointer;
+}
+.b-mid{
+  flex:1;height:48px;border-radius:12px;border:1px solid var(--bd);background:#000;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;
+}
+.q-btn{
+  width:100%;height:50px;border-radius:12px;border:1px solid var(--bd);background:var(--surf2);
+  color:var(--txt);font-size:14px;font-weight:700;cursor:pointer;margin-bottom:10px;
+  display:flex;align-items:center;padding:0 16px;gap:10px;
+}
+.q-btn.blue{background:var(--blue-dk);border-color:var(--blue)}
+.q-btn.green{background:var(--green-dk);border-color:var(--green)}
+.q-btn.orange{background:var(--orange-dk);border-color:var(--orange);color:var(--orange)}
+
+/* Full-Screen Approval Sheet Overlay */
+.modal{
+  position:absolute;inset:0;background:rgba(0,0,0,.62);
+  display:none;align-items:center;justify-content:center;z-index:30;
+}
+.modal.on{display:flex}
+.sheet{
+  width:720px;height:400px;background:var(--surf);border:2px solid var(--orange);
+  border-radius:20px;padding:16px 18px;display:flex;flex-direction:column;justify-content:space-between;
+  box-shadow:0 24px 60px rgba(0,0,0,.85);
+}
+.sh-hdr{
+  height:44px;border-radius:12px;background:var(--orange-dk);color:var(--orange);
+  display:flex;align-items:center;gap:10px;padding:0 16px;font-size:15px;font-weight:700;
+}
+.sh-cmd{
+  flex:1;margin:10px 0;background:#000;border:1px solid var(--bd);border-radius:14px;
+  padding:14px 16px;font-family:var(--mono);
+}
+.sh-btns{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+.sh-b{
+  height:74px;border-radius:16px;font-size:18px;font-weight:700;cursor:pointer;
+  display:flex;align-items:center;justify-content:center;gap:10px;
+}
+.sh-ok{background:var(--green-dk);border:1px solid var(--green);color:var(--green)}
+.sh-no{background:var(--red-dk);border:1px solid var(--red);color:var(--red)}
+.sh-st{background:var(--surf2);border:1px solid var(--orange);color:var(--orange)}
+
+/* Sleep Overlay */
+.sleep{
+  position:absolute;inset:0;background:#000;z-index:40;display:none;
+  flex-direction:column;align-items:center;justify-content:center;gap:10px;cursor:pointer;
+}
+.sleep.on{display:flex}
+svg{width:16px;height:16px;flex-shrink:0}
+</style>
+</head>
+<body>
+<div class="toolbar">
+  <strong>Mimo 720s 800×480 Simulator</strong>
+  <button class="tbtn on" id="btnPrevMode" onclick="setSource('preview')">Offline Preview</button>
+  <button class="tbtn" id="btnLiveMode" onclick="setSource('live')">Live Cloudflare (Zorin)</button>
+  <button class="tbtn warn" onclick="triggerAlert()">Test Approval Sheet</button>
+  <span style="color:var(--mut)" id="simHint">Click tabs, side buttons, or Approval modal</span>
+</div>
+
+<div class="mimo-shell">
+  <div class="hw-btns">
+    <button class="hw-b" title="Physical Brightness +" onclick="adjBright(10)">+</button>
+    <button class="hw-b" title="Physical Brightness -" onclick="adjBright(-10)">-</button>
+    <button class="hw-b" title="Physical Power / Sleep" onclick="toggleSleep()">⏻</button>
+  </div>
+
+  <div class="lcd-wrap">
+    <div class="lcd" id="lcd">
+      <!-- Top Bar -->
+      <div class="topbar">
+        <div class="tb-left">
+          <svg viewBox="0 0 24 24" fill="none" stroke="#0a84ff" stroke-width="2"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg>
+          <span class="host" id="hHost">Zorin Server</span>
+          <span class="pill p-prev" id="hBadge"><span class="dot" style="background:var(--blue)"></span>PREVIEW</span>
+          <span class="pill p-ai" id="hAi">AI 2</span>
+        </div>
+        <div class="tb-right">
+          <svg viewBox="0 0 24 24" fill="none" stroke="#f5f5f7" stroke-width="2"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>
+          <span class="ip" id="hIp">192.168.1.100</span>
+          <span class="clock" id="hClock">09:41</span>
+        </div>
+      </div>
+
+      <!-- TAB 0: OVERVIEW -->
+      <div class="body on" id="tab-0">
+        <div class="col">
+          <div class="card" style="height:196px">
+            <div class="chdr">
+              <span class="chdr-l"><svg viewBox="0 0 24 24" fill="none" stroke="#0a84ff" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/></svg>SYSTEM</span>
+              <span id="sUp">Up 5d 22h</span>
+            </div>
+            <div class="metrics">
+              <div class="m-big"><div class="k">CPU</div><div class="v" id="sCpu" style="color:var(--green)">28%</div></div>
+              <div class="m-big"><div class="k">TEMP</div><div class="v" id="sTemp" style="color:var(--orange)">48C</div></div>
+              <div class="spark"><svg id="sparkSvg" viewBox="0 0 150 46" preserveAspectRatio="none" style="width:100%;height:100%"></svg></div>
+            </div>
+            <div class="bar-lbl"><span id="sRamTxt">Memory 6.4 / 16.0 GB (40%)</span></div>
+            <div class="bar"><div id="sRamBar" style="width:40%;background:var(--blue)"></div></div>
+            <div class="bar-lbl"><span id="sDiskTxt">Storage 112 / 256 GB (44%)</span><span id="sLoad" style="color:var(--mut)">Load 0.68</span></div>
+            <div class="bar"><div id="sDiskBar" style="width:44%;background:var(--orange)"></div></div>
+            <div style="font-size:10.5px;color:var(--mut);margin-top:6px;font-family:var(--mono)" id="sNet">Network RX 148 KB/s  TX 36 KB/s</div>
+          </div>
+
+          <div class="card" style="flex:1">
+            <div class="chdr"><span class="chdr-l"><svg viewBox="0 0 24 24" fill="none" stroke="#ff9f0a" stroke-width="2"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="3" y1="10" x2="21" y2="10"/></svg>SERVICES &amp; SCHEDULE</span></div>
+            <div class="svc-grid" id="miniSvc"></div>
+            <div class="sep"></div>
+            <div id="miniSched"></div>
+          </div>
+        </div>
+
+        <div class="col">
+          <div class="card" style="flex:1">
+            <div class="chdr"><span class="chdr-l"><svg viewBox="0 0 24 24" fill="none" stroke="#bf5af2" stroke-width="2"><path d="M12 2l2.4 7.6L22 12l-7.6 2.4L12 22l-2.4-7.6L2 12l7.6-2.4z"/></svg>AI AGENTS</span></div>
+            <div id="ovAgents"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 1: AGENTS -->
+      <div class="body" id="tab-1" style="flex-direction:column">
+        <div class="card" style="height:248px">
+          <div class="chdr"><span class="chdr-l">ACTIVE AI AGENTS (OPENCODE &amp; ANTIGRAVITY)</span></div>
+          <div id="fullAgents"></div>
+        </div>
+        <div class="card" style="flex:1">
+          <div class="chdr"><span>ACTIVITY LOG</span></div>
+          <div id="logLines" style="font-family:var(--mono);font-size:11px;color:var(--txt);line-height:1.45"></div>
+        </div>
+      </div>
+
+      <!-- TAB 2: SERVICES -->
+      <div class="body" id="tab-2">
+        <div class="col"><div class="card" style="flex:1"><div class="chdr"><span>SERVER SERVICES</span></div><div id="fullSvc"></div></div></div>
+        <div class="col"><div class="card" style="flex:1"><div class="chdr"><span>SCHEDULE</span></div><div id="fullSched"></div></div></div>
+      </div>
+
+      <!-- TAB 3: SETTINGS -->
+      <div class="body" id="tab-3">
+        <div class="card" style="width:440px">
+          <div class="chdr"><span class="chdr-l">SETTINGS &amp; RELAY</span></div>
+          <div style="font-family:var(--mono);font-size:11.5px;line-height:1.95;color:var(--txt)">
+            <div>Mode: &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span id="stMode" style="color:var(--blue)">Cloudflare Relay (HTTPS)</span></div>
+            <div>Device ID: <span style="color:var(--blue)">zorin-main</span></div>
+            <div>Relay URL: <span style="color:var(--mut)">zorin-mission-deck-relay...workers.dev</span></div>
+            <div>Wi-Fi LAN: <span style="color:var(--green)">Connected (192.168.1.50)</span></div>
+            <div>Mimo 720s: <span style="color:var(--green)">Display OK · Touch OK</span></div>
+          </div>
+          <div style="margin-top:auto;background:var(--surf2);border-radius:12px;padding:12px;font-size:11.5px;color:var(--mut)">
+            <div style="color:var(--txt);font-weight:600;margin-bottom:4px">Edit URL, Server ID, API Token &amp; Wi-Fi:</div>
+            <div style="color:var(--blue);font-family:var(--mono)">http://zorin-deck.local/</div>
+            <div style="margin-top:4px">Switch servers anytime without rebuilding FW.</div>
+          </div>
+        </div>
+        <div class="card" style="flex:1">
+          <div class="chdr"><span>DISPLAY &amp; CONTROLS</span></div>
+          <div class="b-row">
+            <button class="sq-btn" onclick="adjBright(-10)">−</button>
+            <div class="b-mid"><span style="font-size:10px;color:var(--mut)">BRIGHT</span><strong id="bPct" style="color:var(--orange);font-size:18px">100%</strong></div>
+            <button class="sq-btn" onclick="adjBright(10)">+</button>
+          </div>
+          <button class="q-btn blue" id="btnModeTgl" onclick="toggleCloud()">Mode: Cloud</button>
+          <button class="q-btn green" id="btnPrevTgl" onclick="togglePrev()">Preview: ON</button>
+          <button class="q-btn orange" onclick="triggerAlert()">Test Alert UI</button>
+          <button class="q-btn" onclick="toggleSleep()">Sleep Display</button>
+        </div>
+      </div>
+
+      <!-- Bottom Dock -->
+      <div class="dock">
+        <button class="dtab on" id="d-0" onclick="setTab(0)">Overview</button>
+        <button class="dtab" id="d-1" onclick="setTab(1)">Agents</button>
+        <button class="dtab" id="d-2" onclick="setTab(2)">Services</button>
+        <button class="dtab" id="d-3" onclick="setTab(3)">Settings</button>
+        <button class="dmoon" onclick="toggleSleep()" title="Sleep Display">🌙</button>
+      </div>
+
+      <!-- Full-Screen Apple Approval Sheet -->
+      <div class="modal" id="modal">
+        <div class="sheet">
+          <div class="sh-hdr">🔔 &nbsp;APPROVAL REQUIRED &nbsp;·&nbsp; <span id="mSrc">OPENCODE</span></div>
+          <div style="font-size:16px;font-weight:700;margin-top:8px" id="mTitle">Qwen Firmware Builder (Qwen-2.5-Coder)</div>
+          <div class="sh-cmd">
+            <div style="color:var(--orange);font-size:14px;font-weight:700;margin-bottom:8px" id="mPrompt">Command Approval Required</div>
+            <div style="font-size:15px;color:#fff" id="mDetail">pio run -e esp32s3 && git push origin main</div>
+          </div>
+          <div class="sh-btns">
+            <button class="sh-b sh-ok" onclick="resolveAlert('APPROVED')">✓ Approve</button>
+            <button class="sh-b sh-no" onclick="resolveAlert('REJECTED')">✕ Reject</button>
+            <button class="sh-b sh-st" onclick="resolveAlert('STOPPED')">■ Stop</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Sleep Screen -->
+      <div class="sleep" id="sleep" onclick="toggleSleep()">
+        <div style="font-size:26px;opacity:.45">🌙</div>
+        <div style="font-size:38px;font-weight:700;font-family:var(--mono);color:var(--mut)" id="slClock">09:41</div>
+        <div style="font-size:12px;color:var(--dim)">Tap anywhere to wake display (DPMS 0x1F)</div>
+      </div>
+    </div>
+  </div>
+  <div class="mimo-brand">MIMO UM-720S · 800×480</div>
+</div>
+
+<script>
+const RELAY_URL = 'https://deck.your-domain.com/api/deck/zorin-main/telemetry';
+let sourceMode = 'preview';
+let brightness = 100;
+let cloudMode = true;
+let previewOn = true;
+let cpuHist = [24,28,31,26,35,42,38,30,27,33,29,25,31,36,40,34,29,26,32,37,33,28,25,30];
+let logs = [
+  '[DECK] Zorin AI Mission Deck v2.1.0 initialized',
+  '[USB] DisplayLink EDID verified (800x480)',
+  '[USB] Mimo 720s eGalax Touch ready!'
+];
+
+const previewData = {
+  connected: false,
+  system: {
+    hostname: 'Linux Server', uptime: 'Up 5d 22h', ip: '192.168.1.100',
+    cpu_pct: 30, cpu_temp: 48, load_1m: 0.68,
+    ram_used_gb: 6.4, ram_total_gb: 16.0, ram_pct: 40,
+    disk_used_gb: 112, disk_total_gb: 256, disk_pct: 44,
+    net_rx_kbps: 148, net_tx_kbps: 36
+  },
+  services: [
+    {name:'ollama', status:'ACTIVE', active:true},
+    {name:'opencode', status:'RUNNING', active:true},
+    {name:'antigravity', status:'ACTIVE', active:true},
+    {name:'docker', status:'ACTIVE', active:true},
+    {name:'ssh', status:'ACTIVE', active:true},
+    {name:'tailscaled', status:'ACTIVE', active:true}
+  ],
+  schedule: [
+    {time:'09:30', title:'Daily Git Backup', highlight:false},
+    {time:'14:00', title:'ESP32-S3 Firmware Build', highlight:true},
+    {time:'22:00', title:'Nightly Zorin Snapshot', highlight:false}
+  ],
+  agents: [
+    {source:'OPENCODE', title:'Qwen Firmware Builder', model:'qwen4-35b-fast', state:'BUILDING', focus:'Compiling ESP32-S3 N16R8 target...'},
+    {source:'ANTIGRAVITY', title:'Zorin Mission Control', model:'Gemini-4', state:'THINKING', focus:'Analyzing systemd services & relay...'},
+    {source:'OPENCODE', title:'Nightly Log Audit', model:'qwen4-35b-fast', state:'DONE', focus:'Completed 12 checks with 0 warnings'}
+  ]
+};
+
+function setTab(i){
+  for(let k=0;k<4;k++){
+    document.getElementById('tab-'+k).classList.toggle('on',k===i);
+    document.getElementById('d-'+k).classList.toggle('on',k===i);
+  }
+}
+function adjBright(delta){
+  brightness = Math.max(10, Math.min(100, brightness + delta));
+  document.getElementById('bPct').textContent = brightness + '%';
+  document.getElementById('lcd').style.filter = `brightness(${brightness/100})`;
+}
+function toggleSleep(){
+  document.getElementById('sleep').classList.toggle('on');
+}
+function toggleCloud(){
+  cloudMode = !cloudMode;
+  document.getElementById('btnModeTgl').textContent = cloudMode ? 'Mode: Cloud' : 'Mode: Local';
+  document.getElementById('stMode').textContent = cloudMode ? 'Cloudflare Relay (HTTPS)' : 'Local LAN Direct';
+}
+function togglePrev(){
+  previewOn = !previewOn;
+  document.getElementById('btnPrevTgl').textContent = previewOn ? 'Preview: ON' : 'Preview: OFF';
+}
+function triggerAlert(){
+  document.getElementById('sleep').classList.remove('on');
+  document.getElementById('modal').classList.add('on');
+}
+function resolveAlert(act){
+  document.getElementById('modal').classList.remove('on');
+  logs.push(`[ACTION] ${act} -> OPENCODE (Mimo 720s Touch)`);
+  if(logs.length > 5) logs.shift();
+  renderLogs();
+}
+function setSource(m){
+  sourceMode = m;
+  document.getElementById('btnPrevMode').classList.toggle('on', m==='preview');
+  document.getElementById('btnLiveMode').classList.toggle('on', m==='live');
+  tick();
+}
+function tagCls(st){
+  if(st==='BUILDING') return 't-bld';
+  if(st==='RUNNING'||st==='DONE') return 't-run';
+  if(st==='THINKING') return 't-thk';
+  if(st==='WAITING_APPROVAL') return 't-wait';
+  return 't-idle';
+}
+function renderLogs(){
+  document.getElementById('logLines').innerHTML = logs.map(l => `<div>${l}</div>`).join('');
+}
+function renderSpark(){
+  const pts = cpuHist.map((v,i)=>{
+    const x = 4 + (i/(cpuHist.length-1))*142;
+    const y = 42 - (v/100)*36;
+    return `${x.toFixed(1)},${y.toFixed(1)}`;
+  }).join(' ');
+  document.getElementById('sparkSvg').innerHTML = `<polyline fill="none" stroke="#0a84ff" stroke-width="2.2" points="${pts}"/>`;
+}
+function render(d, isLive){
+  const now = new Date();
+  const clk = d.system.clock || now.toTimeString().slice(0,5);
+  document.getElementById('hHost').textContent = d.system.hostname || 'Zorin Server';
+  document.getElementById('hClock').textContent = clk;
+  document.getElementById('slClock').textContent = clk;
+  document.getElementById('hIp').textContent = d.system.ip || '192.168.1.100';
+  const hb = document.getElementById('hBadge');
+  hb.className = 'pill ' + (isLive ? 'p-live' : 'p-prev');
+  hb.innerHTML = `<span class="dot" style="background:${isLive?'var(--green)':'var(--blue)'}"></span>${isLive?'LIVE':'PREVIEW'}`;
+
+  document.getElementById('sUp').textContent = d.system.uptime || 'Up 5d';
+  document.getElementById('sCpu').textContent = Math.round(d.system.cpu_pct) + '%';
+  document.getElementById('sTemp').textContent = Math.round(d.system.cpu_temp) + 'C';
+  document.getElementById('sRamTxt').textContent = `Memory ${d.system.ram_used_gb.toFixed(1)} / ${d.system.ram_total_gb.toFixed(1)} GB (${Math.round(d.system.ram_pct)}%)`;
+  document.getElementById('sRamBar').style.width = Math.round(d.system.ram_pct) + '%';
+  document.getElementById('sDiskTxt').textContent = `Storage ${Math.round(d.system.disk_used_gb)} / ${Math.round(d.system.disk_total_gb)} GB (${Math.round(d.system.disk_pct)}%)`;
+  document.getElementById('sDiskBar').style.width = Math.round(d.system.disk_pct) + '%';
+  document.getElementById('sLoad').textContent = `Load ${(d.system.load_1m||0).toFixed(2)}`;
+  document.getElementById('sNet').textContent = `Network RX ${Math.round(d.system.net_rx_kbps||0)} KB/s  TX ${Math.round(d.system.net_tx_kbps||0)} KB/s`;
+
+  cpuHist.push(Math.max(4, Math.min(98, d.system.cpu_pct)));
+  if(cpuHist.length > 24) cpuHist.shift();
+  renderSpark();
+
+  document.getElementById('miniSvc').innerHTML = (d.services||[]).slice(0,4).map(s =>
+    `<div class="svc-i"><span class="dot" style="background:${s.active?'var(--green)':'var(--red)'}"></span>${s.name}</div>`
+  ).join('');
+  document.getElementById('miniSched').innerHTML = (d.schedule||[]).slice(0,3).map(s =>
+    `<div class="sched-i"><b style="color:${s.highlight?'var(--orange)':'var(--blue)'}">${s.time}</b><span>${s.title}</span></div>`
+  ).join('');
+
+  document.getElementById('fullSvc').innerHTML = (d.services||[]).map(s =>
+    `<div style="display:flex;justify-content:space-between;padding:7px 0;border-bottom:1px solid var(--surf2);font-size:12.5px">
+      <span><span class="dot" style="background:${s.active?'var(--green)':'var(--red)'};margin-right:8px"></span>${s.name}</span>
+      <span style="color:${s.active?'var(--green)':'var(--red)'};font-family:var(--mono)">${s.status}</span>
+    </div>`
+  ).join('');
+  document.getElementById('fullSched').innerHTML = (d.schedule||[]).map(s =>
+    `<div style="background:${s.highlight?'var(--orange-dk)':'var(--surf2)'};padding:8px 10px;border-radius:10px;margin-bottom:8px;font-size:12px">
+      <div style="color:var(--orange);font-family:var(--mono);font-weight:700">${s.time}</div>
+      <div style="margin-top:2px">${s.title}</div>
+    </div>`
+  ).join('');
+
+  const ags = d.agents || [];
+  document.getElementById('hAi').textContent = 'AI ' + ags.length;
+  document.getElementById('ovAgents').innerHTML = ags.slice(0,4).map(a => `
+    <div class="ag-card ${a.state==='WAITING_APPROVAL'?'wait':''}">
+      <div class="ag-top">
+        <span class="tag ${a.source==='OPENCODE'?'t-oc':'t-agy'}">${a.source}</span>
+        <span class="tag ${tagCls(a.state)}">${a.state}</span>
+      </div>
+      <div class="ag-title">${a.title}</div>
+      <div class="ag-focus">${a.focus || a.model}</div>
+    </div>`).join('');
+
+  document.getElementById('fullAgents').innerHTML = ags.slice(0,4).map(a => `
+    <div style="display:flex;align-items:center;justify-content:space-between;background:var(--surf2);padding:8px 10px;border-radius:10px;margin-bottom:8px;font-size:12px">
+      <div><b style="color:var(--blue)">${a.source}</b> · ${a.title} <span style="color:var(--mut)">(${a.model})</span></div>
+      <span class="tag ${tagCls(a.state)}">${a.state}</span>
+    </div>`).join('');
+  renderLogs();
+}
+
+async function tick(){
+  if(sourceMode === 'live'){
+    try{
+      const r = await fetch(RELAY_URL);
+      const j = await r.json();
+      if(j.ok && j.telemetry){ render(j.telemetry, j.online); return; }
+    }catch(e){}
+  }
+  previewData.system.cpu_pct = 24 + Math.round(Math.sin(Date.now()/2200)*10 + 10);
+  previewData.system.cpu_temp = 46 + previewData.system.cpu_pct * 0.16;
+  render(previewData, false);
+}
+tick();
+setInterval(tick, 2000);
+</script>
+</body>
+</html>

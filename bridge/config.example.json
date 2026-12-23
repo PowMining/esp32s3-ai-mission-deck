@@ -1,0 +1,29 @@
+{
+  "mode": "lan",
+  "relayUrl": "https://deck.your-domain.com",
+  "deviceId": "zorin-main",
+  "apiToken": "CHANGE_ME_SECRET_TOKEN",
+  "esp32Url": "http://zorin-deck.local",
+  "pushIntervalMs": 2000,
+  "pollActionIntervalMs": 600,
+  "hookPort": 8787,
+  "opencodeApiUrl": "http://127.0.0.1:4096",
+  "services": [
+    { "name": "ollama", "systemd": "ollama" },
+    { "name": "opencode", "process": "opencode" },
+    { "name": "antigravity", "process": "antigravity" },
+    { "name": "docker", "systemd": "docker" },
+    { "name": "ssh", "systemd": "ssh" },
+    { "name": "tailscaled", "systemd": "tailscaled" }
+  ],
+  "schedule": [
+    { "time": "09:00", "title": "Daily Git Backup", "tag": "CRON", "highlight": false },
+    { "time": "14:30", "title": "ESP32-S3 Firmware Build", "tag": "LAB", "highlight": true },
+    { "time": "22:00", "title": "Nightly Zorin Backup", "tag": "AUTO", "highlight": false }
+  ],
+  "actions": {
+    "antigravityApproveCmd": "",
+    "antigravityRejectCmd": "",
+    "antigravityStopCmd": ""
+  }
+}

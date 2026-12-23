@@ -1,0 +1,15 @@
+.pio/
+.vscode/
+.wrangler/
+.DS_Store
+sdkconfig
+sdkconfig.old
+sdkconfig.esp32s3
+firmware/sdkconfig*
+!firmware/sdkconfig.defaults
+bridge/node_modules/
+bridge/config.json
+cloud-relay/node_modules/
+*.env
+*.log
+*.enc
