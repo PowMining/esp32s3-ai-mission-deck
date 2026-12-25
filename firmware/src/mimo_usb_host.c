@@ -135,6 +135,9 @@ static usb_transfer_t *s_tch_xfer = NULL;
 static usb_transfer_t *s_tch_ctrl_xfer = NULL;
 static volatile bool s_tch_need_init = false;
 static volatile bool s_tch_ready = false;
+static volatile bool s_tch_xfer_inflight = false;
+static volatile bool s_tch_need_resubmit = false;
+static volatile bool s_tch_need_clear_halt = false;
 static uint32_t s_touch_events = 0;
 static touch_filter_t s_tf = {0};
 
@@ -431,6 +434,7 @@ static void process_touch_sample(bool down, float norm_x, float norm_y)
 
 static void touch_in_cb(usb_transfer_t *xfer)
 {
+    s_tch_xfer_inflight = false;
     if (!s_tch_ready || !s_tch_dev) return;
 
     if (xfer->status == USB_TRANSFER_STATUS_COMPLETED) {
@@ -449,10 +453,21 @@ static void touch_in_cb(usb_transfer_t *xfer)
             int raw_y = ((p[3] & 0x0F) << 7) | (p[4] & 0x7F);
             process_touch_sample(down, (float)raw_x / 2047.0f, (float)raw_y / 2047.0f);
         }
-    }
-
-    if (s_tch_ready && s_tch_dev && xfer->status == USB_TRANSFER_STATUS_COMPLETED) {
-        usb_host_transfer_submit(xfer);
+        esp_err_t err = usb_host_transfer_submit(xfer);
+        if (err == ESP_OK) {
+            s_tch_xfer_inflight = true;
+        } else {
+            ESP_LOGW(TAG, "Touch resubmit err=%s (will retry)", esp_err_to_name(err));
+            s_tch_need_resubmit = true;
+        }
+    } else if (xfer->status == USB_TRANSFER_STATUS_STALL) {
+        ESP_LOGW(TAG, "Touch EP 0x%02X STALL (Hub glitch?) -> scheduling clear-halt recovery", s_tch_ep_in);
+        s_tch_need_clear_halt = true;
+        s_tch_need_resubmit = true;
+    } else if (xfer->status != USB_TRANSFER_STATUS_NO_DEVICE &&
+               xfer->status != USB_TRANSFER_STATUS_CANCELED) {
+        ESP_LOGW(TAG, "Touch xfer status=%d (Hub transient) -> scheduling auto-resubmit", (int)xfer->status);
+        s_tch_need_resubmit = true;
     }
 }
 
@@ -635,6 +650,9 @@ static void client_event_cb(const usb_host_client_event_msg_t *msg, void *arg)
             mission_state_push_log("[USB] Mimo 720s Display disconnected");
         } else if (msg->dev_gone.dev_hdl == s_tch_dev) {
             s_tch_ready = false;
+            s_tch_xfer_inflight = false;
+            s_tch_need_resubmit = false;
+            s_tch_need_clear_halt = false;
             s_tch_type = TCH_TYPE_NONE;
             usb_host_interface_release(s_client, s_tch_dev, 0);
             usb_host_device_close(s_client, s_tch_dev);
@@ -664,7 +682,7 @@ static void usb_client_task(void *arg)
     (void)arg;
     usb_host_client_config_t cfg = {
         .is_synchronous = false,
-        .max_num_event_msg = 8,
+        .max_num_event_msg = 16,
         .async = {
             .client_event_callback = client_event_cb,
             .callback_arg = NULL,
@@ -675,6 +693,17 @@ static void usb_client_task(void *arg)
         vTaskDelete(NULL);
         return;
     }
+
+    // Scan any devices that finished enumerating on a multi-level Hub before client registered
+    uint8_t addrs[16] = {0};
+    int num_devs = 0;
+    if (usb_host_device_addr_list_fill(16, addrs, &num_devs) == ESP_OK && num_devs > 0) {
+        ESP_LOGI(TAG, "Initial USB scan found %d device(s)", num_devs);
+        for (int i = 0; i < num_devs; i++) {
+            inspect_and_attach_device(addrs[i]);
+        }
+    }
+
     for (;;) {
         usb_host_client_handle_events(s_client, portMAX_DELAY);
     }
@@ -697,6 +726,8 @@ static void mimo_init_task(void *arg)
                 e2i_init_device();
             }
             s_tch_ready = true;
+            s_tch_need_resubmit = false;
+            s_tch_need_clear_halt = false;
             if (s_tch_xfer && s_tch_dev) {
                 s_tch_xfer->device_handle = s_tch_dev;
                 s_tch_xfer->bEndpointAddress = s_tch_ep_in;
@@ -704,6 +735,8 @@ static void mimo_init_task(void *arg)
                 s_tch_xfer->callback = touch_in_cb;
                 s_tch_xfer->timeout_ms = 0;
                 esp_err_t terr = usb_host_transfer_submit(s_tch_xfer);
+                s_tch_xfer_inflight = (terr == ESP_OK);
+                if (terr != ESP_OK) s_tch_need_resubmit = true;
                 ESP_LOGI(TAG, "Touch initial submit ep=0x%02X mps=%u -> %s",
                          s_tch_ep_in, s_tch_mps, esp_err_to_name(terr));
             }
@@ -713,6 +746,29 @@ static void mimo_init_task(void *arg)
             char ulog[80];
             snprintf(ulog, sizeof(ulog), "[USB] Mimo Touch (%s) + 5pt Calib ready!", tname);
             mission_state_push_log(ulog);
+        }
+        // Self-healing Touch watchdog: auto-recover from transient 2-tier Hub errors / STALLs
+        if (s_tch_ready && s_tch_dev && (s_tch_need_resubmit || !s_tch_xfer_inflight)) {
+            s_tch_need_resubmit = false;
+            vTaskDelay(pdMS_TO_TICKS(60));
+            xSemaphoreTake(s_tx_lock, portMAX_DELAY);
+            if (s_tch_ready && s_tch_dev && !s_tch_xfer_inflight) {
+                if (s_tch_need_clear_halt) {
+                    s_tch_need_clear_halt = false;
+                    usb_host_endpoint_clear(s_tch_dev, s_tch_ep_in);
+                    if (s_tch_type == TCH_TYPE_E2I) e2i_init_device();
+                }
+                s_tch_xfer->device_handle = s_tch_dev;
+                s_tch_xfer->bEndpointAddress = s_tch_ep_in;
+                s_tch_xfer->num_bytes = s_tch_mps;
+                s_tch_xfer->callback = touch_in_cb;
+                s_tch_xfer->timeout_ms = 0;
+                esp_err_t terr = usb_host_transfer_submit(s_tch_xfer);
+                s_tch_xfer_inflight = (terr == ESP_OK);
+                if (terr != ESP_OK) s_tch_need_resubmit = true;
+                ESP_LOGI(TAG, "Touch auto-recovery submit -> %s", esp_err_to_name(terr));
+            }
+            xSemaphoreGive(s_tx_lock);
         }
         static int hb = 0;
         if (++hb >= 100) {

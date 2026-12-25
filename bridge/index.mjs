@@ -130,6 +130,7 @@ function handleUsbipWsUpgrade(req, socket, head) {
   usbipWsSock = socket;
   usbipWsBuf = head && head.length ? Buffer.from(head) : Buffer.alloc(0);
   console.log('[USB/IP-TUNNEL] Remote ESP32 connected on /ws/usbip -> local 127.0.0.1:3240 ready!');
+  scheduleUsbipAutoAttach();
 
   const processWsBuf = () => {
     while (usbipWsBuf.length >= 2) {
@@ -193,12 +194,62 @@ function handleUsbipWsUpgrade(req, socket, head) {
         usbipLocalCli = null;
       }
       console.log('[USB/IP-TUNNEL] Remote ESP32 disconnected');
+      autoDetachUsbip().catch(() => {});
     }
   });
   socket.on('error', () => {
     try { socket.destroy(); } catch {}
   });
   if (usbipWsBuf.length) processWsBuf();
+}
+
+let usbipAttachedBusId = '';
+let usbipAutoAttachTimer = null;
+
+async function autoDetachUsbip() {
+  if (usbipAutoAttachTimer) {
+    clearTimeout(usbipAutoAttachTimer);
+    usbipAutoAttachTimer = null;
+  }
+  const portList = await runCmd('usbip', ['port'], 2000);
+  const ports = [];
+  for (const line of portList.split('\n')) {
+    const m = line.match(/^Port\s+(\d+):/i);
+    if (m) ports.push(m[1]);
+  }
+  for (const p of ports) {
+    await runCmd('sudo', ['-n', '/usr/bin/usbip', 'detach', '-p', p], 3000);
+    console.log(`[USB/IP-AUTO] Detached stale virtual USB port ${p}`);
+  }
+  usbipAttachedBusId = '';
+}
+
+async function autoAttachUsbip() {
+  if (CFG.usbipAutoAttach === false) return;
+  if (!usbipWsSock || usbipWsSock.destroyed) return;
+  const raw = await runCmd('usbip', ['list', '-r', '127.0.0.1'], 4000);
+  const m = raw.match(/^\s*(\d+-\d+(?:\.\d+)?)\s*:/m);
+  if (!m) {
+    console.log('[USB/IP-AUTO] No exported USB busid yet on 127.0.0.1:3240');
+    return;
+  }
+  const busid = m[1];
+  const res = await runCmd('sudo', ['-n', '/usr/bin/usbip', 'attach', '-r', '127.0.0.1', '-b', busid], 5000);
+  const verify = await runCmd('usbip', ['port'], 2000);
+  if (verify.includes(busid) || /Port\s+\d+:/i.test(verify)) {
+    usbipAttachedBusId = busid;
+    console.log(`[USB/IP-AUTO] Attached remote USB device bus ${busid} to Zorin automatically!`);
+    runCmd('notify-send', ['Mission Deck USB/IP', `Attached remote USB device (${busid}) via 127.0.0.1`]).catch(() => {});
+  } else {
+    console.warn(`[USB/IP-AUTO] Auto-attach ${busid} skipped (run install-usbip-auto.sh once): ${res}`);
+  }
+}
+
+function scheduleUsbipAutoAttach() {
+  if (usbipAutoAttachTimer) clearTimeout(usbipAutoAttachTimer);
+  usbipAutoAttachTimer = setTimeout(() => {
+    autoAttachUsbip().catch(() => {});
+  }, 800);
 }
 
 function startLocalUsbipProxy() {
@@ -1069,6 +1120,8 @@ function startHookServer() {
       mode: IS_CLOUD ? 'cloud' : 'lan',
       deviceId: CFG.deviceId,
       usbip_remote_online: Boolean(usbipWsSock && !usbipWsSock.destroyed),
+      usbip_attached_busid: usbipAttachedBusId || null,
+      usbip_auto_attach: CFG.usbipAutoAttach !== false,
       target: IS_CLOUD ? telemetryEndpoint() : `http://${getLocalIp()}:${port}/api/deck/${CFG.deviceId}/telemetry`,
     }));
   });
