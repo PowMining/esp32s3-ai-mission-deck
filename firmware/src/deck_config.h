@@ -6,7 +6,7 @@
 
 #include "esp_err.h"
 
-#define DECK_FW_VERSION "v2.8.3"
+#define DECK_FW_VERSION "v3.0.0"
 
 typedef struct {
     bool cloud_mode;          // true = Cloudflare Relay HTTPS, false = Local LAN Direct
@@ -26,6 +26,7 @@ typedef struct {
     float batt_scale;         // 3S1P divider ratio (100k+10k)/10k = 11.0000 default
     bool ble_enabled;         // User toggle for BLE Battery Service (default false for max display speed)
     uint8_t sleep_min;        // Auto-sleep timeout in minutes: 0=Never, 5, 10, 30
+    bool usbip_force;         // true = export UART devices via USB/IP :3240 instead of local UART console
 } deck_config_t;
 
 void deck_config_init(void);

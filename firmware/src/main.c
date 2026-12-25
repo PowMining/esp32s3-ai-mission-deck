@@ -11,6 +11,8 @@
 #include "mission_state.h"
 #include "ui_cockpit.h"
 #include "ui_framebuffer.h"
+#include "usb_uart_bridge.h"
+#include "usbip_server.h"
 #include "web_server.h"
 #include "wifi_portal.h"
 
@@ -22,9 +24,11 @@ static void ui_display_task(void *arg)
     mimo_usb_set_ui_task(xTaskGetCurrentTaskHandle());
 
     uint32_t last_ver = 0;
+    uint32_t last_uart_ver = 0;
     bool was_connected = false;
     bool was_dimmed = false;
     int no_mimo_ticks = 0;
+    int mimo_on_ticks = 0;
     int tick = 0;
 
     for (;;) {
@@ -39,6 +43,20 @@ static void ui_display_task(void *arg)
         mimo_usb_get_status(&ms);
         bool just_plugged = ms.display_connected && !was_connected;
         was_connected = ms.display_connected;
+
+        // Auto-stop Web Server 15s after Mimo display connects (saves ~12 KB internal DRAM),
+        // unless user manually toggled Web: ON in Settings. Auto-restart if display disconnects.
+        if (ms.display_connected) {
+            if (mimo_on_ticks < 120) mimo_on_ticks++;
+            if (mimo_on_ticks >= 100 && !ui_cockpit_web_forced() && web_server_is_running()) {
+                web_server_stop();
+            }
+        } else {
+            mimo_on_ticks = 0;
+            if (!web_server_is_running()) {
+                web_server_start();
+            }
+        }
 
         // BLE control: follow user toggle in Settings (BLE: ON/OFF).
         // When Mimo display is NOT connected for >4s, also allow BLE for standalone battery check.
@@ -60,8 +78,10 @@ static void ui_display_task(void *arg)
         bool just_woke = was_dimmed && !dim_before;
 
         uint32_t ver = mission_state_get_version();
-        if (touched || ver != last_ver || just_plugged || just_woke || (tick % 8 == 0)) {
+        uint32_t uver = usb_uart_get_log_version();
+        if (touched || ver != last_ver || uver != last_uart_ver || just_plugged || just_woke || (tick % 8 == 0)) {
             last_ver = ver;
+            last_uart_ver = uver;
             ui_cockpit_render();
             // Also detect auto-wake triggered inside ui_cockpit_render() (e.g., incoming approval popup)
             bool dim_after = ui_cockpit_is_dimmed();
@@ -93,6 +113,8 @@ void app_main(void)
     ui_cockpit_init();
 
     // Start USB Host FIRST on Core 1 so Mimo 720-S DMA & interrupts initialize cleanly
+    ESP_ERROR_CHECK(usb_uart_bridge_start());
+    ESP_ERROR_CHECK(usbip_server_start());
     ESP_ERROR_CHECK(mimo_usb_host_start());
     ESP_ERROR_CHECK(web_server_start());
     ESP_ERROR_CHECK(cloud_sync_start());

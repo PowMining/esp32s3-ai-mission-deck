@@ -42,6 +42,7 @@ static void set_defaults(deck_config_t *c)
     c->batt_scale = 11.0000f; // 100k + 10k divider on GPIO 2 (3S1P 18650)
     c->ble_enabled = false;   // Default OFF: 100% display priority, 1-tap toggle in Settings
     c->sleep_min = 10;        // Default 10 min auto-sleep to save 3S battery
+    c->usbip_force = false;   // Default UART console on Mimo + TCP :2323 (non-UART auto USB/IP)
 }
 
 static void trim_trailing_slash(char *s)
@@ -68,6 +69,7 @@ void deck_config_init(void)
         if (nvs_get_u8(h, "t_flip_y", &u8) == ESP_OK) s_cfg.touch_flip_y = (u8 != 0);
         if (nvs_get_u8(h, "t_swap_xy", &u8) == ESP_OK) s_cfg.touch_swap_xy = (u8 != 0);
         if (nvs_get_u8(h, "ble_en", &u8) == ESP_OK) s_cfg.ble_enabled = (u8 != 0);
+        if (nvs_get_u8(h, "usbip_f", &u8) == ESP_OK) s_cfg.usbip_force = (u8 != 0);
         if (nvs_get_u8(h, "sleep_m", &u8) == ESP_OK &&
             (u8 == 0 || u8 == 5 || u8 == 10 || u8 == 30)) {
             s_cfg.sleep_min = u8;
@@ -159,6 +161,7 @@ esp_err_t deck_config_save(const deck_config_t *cfg)
         nvs_set_u8(h, "t_flip_y", s_cfg.touch_flip_y ? 1 : 0);
         nvs_set_u8(h, "t_swap_xy", s_cfg.touch_swap_xy ? 1 : 0);
         nvs_set_u8(h, "ble_en", s_cfg.ble_enabled ? 1 : 0);
+        nvs_set_u8(h, "usbip_f", s_cfg.usbip_force ? 1 : 0);
         nvs_set_u8(h, "sleep_m", s_cfg.sleep_min);
         nvs_set_u32(h, "poll_ms", s_cfg.poll_ms);
         nvs_set_blob(h, "t_cal6", s_cfg.touch_cal, sizeof(s_cfg.touch_cal));
@@ -205,6 +208,7 @@ int deck_config_to_json(char *buf, size_t max_len, bool mask_token)
     }
     cJSON_AddNumberToObject(root, "batt_scale", c.batt_scale);
     cJSON_AddBoolToObject(root, "ble_enabled", c.ble_enabled);
+    cJSON_AddBoolToObject(root, "usbip_force", c.usbip_force);
     cJSON_AddNumberToObject(root, "sleep_min", c.sleep_min);
     cJSON_AddBoolToObject(root, "has_token", c.api_token[0] != '\0');
     if (!mask_token) {

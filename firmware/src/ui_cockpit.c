@@ -12,6 +12,9 @@
 #include "mimo_usb_host.h"
 #include "mission_state.h"
 #include "ui_framebuffer.h"
+#include "usb_uart_bridge.h"
+#include "usbip_server.h"
+#include "web_server.h"
 #include "wifi_portal.h"
 
 static const char *TAG = "ui_cockpit";
@@ -19,9 +22,11 @@ static const char *TAG = "ui_cockpit";
 static ui_tab_t s_tab = UI_TAB_OVERVIEW;
 static bool s_dimmed = false;
 static bool s_font_menu_open = false;
+static bool s_web_forced = false;
 static int64_t s_last_activity_ms = 0;
 static mission_snapshot_t s_render_snap;
 static mission_snapshot_t s_touch_snap;
+static char s_uart_vis[16][UART_LOG_LINE_LEN];
 
 static bool hit(int tx, int ty, int x, int y, int w, int h)
 {
@@ -81,6 +86,11 @@ void ui_cockpit_init(void)
 bool ui_cockpit_is_dimmed(void)
 {
     return s_dimmed;
+}
+
+bool ui_cockpit_web_forced(void)
+{
+    return s_web_forced;
 }
 
 static void draw_battery_widget(int x, int y, const battery_status_t *b)
@@ -173,25 +183,25 @@ static void draw_bottom_dock(void)
     ui_fb_fill_rect(0, 422, UI_WIDTH, 58, COL_SURFACE);
     ui_fb_fill_rect(0, 422, UI_WIDTH, 1, COL_BORDER);
 
-    const char *labels[4] = {"Overview", "Agents", "Services", "Settings"};
-    const ui_icon_id_t icons[4] = {ICON_CPU, ICON_SPARKLE, ICON_SERVER, ICON_GEAR};
+    const char *labels[5] = {"Overview", "Agents", "Services", "UART", "Settings"};
+    const ui_icon_id_t icons[5] = {ICON_CPU, ICON_SPARKLE, ICON_SERVER, ICON_CLOUD, ICON_GEAR};
 
-    for (int i = 0; i < 4; i++) {
-        int x = 14 + i * 176;
+    for (int i = 0; i < 5; i++) {
+        int x = 12 + i * 144;
         bool on = ((int)s_tab == i);
-        ui_fb_fill_round_rect(x, 430, 166, 42, 12, on ? COL_BLUE_DK : COL_SURFACE2);
-        ui_fb_draw_round_rect(x, 430, 166, 42, 12, on ? COL_BLUE : COL_BORDER);
+        ui_fb_fill_round_rect(x, 430, 136, 42, 12, on ? COL_BLUE_DK : COL_SURFACE2);
+        ui_fb_draw_round_rect(x, 430, 136, 42, 12, on ? COL_BLUE : COL_BORDER);
         int text_w = ui_fb_measure_text(labels[i], 1);
-        int content_w = 16 + 8 + text_w;
-        int sx = x + (166 - content_w) / 2;
+        int content_w = 16 + 6 + text_w;
+        int sx = x + (136 - content_w) / 2;
         ui_fb_draw_icon16(sx, 443, icons[i], on ? COL_BLUE : COL_MUTED);
-        ui_fb_draw_text(sx + 24, 446, labels[i], on ? COL_TEXT : COL_MUTED, 1, 12);
+        ui_fb_draw_text(sx + 22, 446, labels[i], on ? COL_TEXT : COL_MUTED, 1, 10);
     }
 
     // Sleep / Dim button
-    ui_fb_fill_round_rect(722, 430, 64, 42, 12, COL_SURFACE2);
-    ui_fb_draw_round_rect(722, 430, 64, 42, 12, COL_BORDER);
-    ui_fb_draw_icon16(746, 443, ICON_MOON, COL_MUTED);
+    ui_fb_fill_round_rect(732, 430, 56, 42, 12, COL_SURFACE2);
+    ui_fb_draw_round_rect(732, 430, 56, 42, 12, COL_BORDER);
+    ui_fb_draw_icon16(752, 443, ICON_MOON, COL_MUTED);
 }
 
 static void draw_progress_bar(int x, int y, int w, int h, float pct, uint16_t fg)
@@ -390,6 +400,82 @@ static void draw_tab_services(const mission_snapshot_t *snap)
     }
 }
 
+static void draw_tab_uart(const wifi_portal_status_t *wifi, const deck_config_t *cfg)
+{
+    usb_uart_status_t us = {0};
+    usb_uart_get_status(&us);
+    usbip_status_t ip = {0};
+    usbip_get_status(&ip);
+
+    const char *my_ip = wifi->sta_connected ? wifi->sta_ip : wifi->ap_ip;
+
+    // Top Status Banner (y=52, h=36)
+    ui_fb_fill_round_rect(14, 52, 772, 36, 10, COL_SURFACE);
+    ui_fb_draw_round_rect(14, 52, 772, 36, 10, COL_BORDER);
+
+    char hdr[128];
+    if (us.connected) {
+        snprintf(hdr, sizeof(hdr), "UART: %s (%04X:%04X) %lu bps  |  TCP %s:2323 %s",
+                 us.chip_name, us.vid, us.pid, (unsigned long)us.baudrate,
+                 my_ip, us.tcp_client_connected ? "[CLI]" : "");
+        ui_fb_fill_circle(28, 70, 5, COL_GREEN);
+        ui_fb_draw_text(40, 62, hdr, COL_TEXT, 1, 84);
+    } else if (ip.device_exported) {
+        snprintf(hdr, sizeof(hdr), "USB/IP :3240  bus 1-%u (%04X:%04X)  |  usbip attach -r %s -b 1-%u",
+                 (unsigned)ip.dev_addr, ip.vid, ip.pid, my_ip, (unsigned)ip.dev_addr);
+        ui_fb_fill_circle(28, 70, 5, ip.client_attached ? COL_GREEN : COL_BLUE);
+        ui_fb_draw_text(40, 62, hdr, COL_BLUE, 1, 86);
+    } else {
+        snprintf(hdr, sizeof(hdr), "USB Hub Ready  |  UART :2323 & USB/IP :3240 (%s)  - Plug USB device", my_ip);
+        ui_fb_fill_circle(28, 70, 5, COL_MUTED);
+        ui_fb_draw_text(40, 62, hdr, COL_MUTED, 1, 86);
+    }
+
+    // Console Terminal Box (y=94, h=272)
+    ui_fb_fill_round_rect(14, 94, 772, 272, 12, COL_BLACK);
+    ui_fb_draw_round_rect(14, 94, 772, 272, 12, COL_BORDER);
+
+    int n = usb_uart_copy_recent_lines(s_uart_vis, 16);
+    if (n == 0) {
+        ui_fb_draw_text(28, 120, "Waiting for USB-UART (CP2102 / CH340 / FTDI / CDC) or USB/IP device...", COL_DIM, 1, 78);
+        ui_fb_draw_text(28, 144, "On Zorin (USB/IP):  usbip list -r <ESP_IP>  &&  sudo usbip attach -r <ESP_IP> -b 1-X", COL_DIM, 1, 84);
+        ui_fb_draw_text(28, 168, "On Zorin (UART):    nc <ESP_IP> 2323   (or socat PTY)", COL_DIM, 1, 84);
+    } else {
+        for (int i = 0; i < n; i++) {
+            uint16_t col = COL_TEXT;
+            if (strstr(s_uart_vis[i], "E (") || strstr(s_uart_vis[i], "ERROR") || strstr(s_uart_vis[i], "FAIL")) {
+                col = COL_RED;
+            } else if (strstr(s_uart_vis[i], "W (") || strstr(s_uart_vis[i], "WARN")) {
+                col = COL_ORANGE;
+            } else if (strstr(s_uart_vis[i], "I (") || strstr(s_uart_vis[i], "[UART]")) {
+                col = COL_GREEN;
+            }
+            ui_fb_draw_text(24, 102 + i * 16, s_uart_vis[i], col, 1, 92);
+        }
+    }
+
+    // Bottom 4 Control Buttons (y=374, h=40)
+    bool paused = usb_uart_is_paused();
+    ui_fb_fill_round_rect(14, 374, 184, 40, 10, paused ? COL_ORANGE_DK : COL_SURFACE2);
+    ui_fb_draw_round_rect(14, 374, 184, 40, 10, paused ? COL_ORANGE : COL_BORDER);
+    ui_fb_draw_text(58, 386, paused ? "Resume Log" : "Pause Log", paused ? COL_ORANGE : COL_TEXT, 1, 14);
+
+    ui_fb_fill_round_rect(210, 374, 184, 40, 10, COL_SURFACE2);
+    ui_fb_draw_round_rect(210, 374, 184, 40, 10, COL_BORDER);
+    ui_fb_draw_text(262, 386, "Clear Log", COL_TEXT, 1, 12);
+
+    char b_lbl[24];
+    snprintf(b_lbl, sizeof(b_lbl), "Baud: %lu", (unsigned long)us.baudrate);
+    ui_fb_fill_round_rect(406, 374, 184, 40, 10, COL_SURFACE2);
+    ui_fb_draw_round_rect(406, 374, 184, 40, 10, COL_BORDER);
+    ui_fb_draw_text(440, 386, b_lbl, COL_BLUE, 1, 16);
+
+    ui_fb_fill_round_rect(602, 374, 184, 40, 10, cfg->usbip_force ? COL_PURPLE_DK : COL_GREEN_DK);
+    ui_fb_draw_round_rect(602, 374, 184, 40, 10, cfg->usbip_force ? COL_PURPLE : COL_GREEN);
+    ui_fb_draw_text(628, 386, cfg->usbip_force ? "Mode: USB/IP" : "Mode: UART+IP",
+                    cfg->usbip_force ? COL_PURPLE : COL_GREEN, 1, 16);
+}
+
 static void draw_tab_settings(const wifi_portal_status_t *wifi, const deck_config_t *cfg)
 {
     cloud_sync_status_t cs = {0};
@@ -514,11 +600,17 @@ static void draw_tab_settings(const wifi_portal_status_t *wifi, const deck_confi
     ui_fb_draw_icon16(502, 177, ICON_CLOUD, cfg->cloud_mode ? COL_BLUE : COL_MUTED);
     ui_fb_draw_text(528, 177, cfg->cloud_mode ? "Mode: Cloud" : "Mode: Local", COL_TEXT, 2, 14);
 
-    // Button 2: Toggle Offline Preview Mode (y=220, h=50)
-    ui_fb_fill_round_rect(486, 220, 282, 50, 12, cfg->demo_fallback ? COL_GREEN_DK : COL_SURFACE2);
-    ui_fb_draw_round_rect(486, 220, 282, 50, 12, cfg->demo_fallback ? COL_GREEN : COL_BORDER);
-    ui_fb_draw_icon16(502, 237, ICON_SPARKLE, cfg->demo_fallback ? COL_GREEN : COL_MUTED);
-    ui_fb_draw_text(528, 237, cfg->demo_fallback ? "Preview: ON" : "Preview: OFF", COL_TEXT, 2, 14);
+    // Row 2 (y=220, h=50): 2 side-by-side buttons: [Preview] + [Web Server ON/OFF]
+    ui_fb_fill_round_rect(486, 220, 136, 50, 12, cfg->demo_fallback ? COL_GREEN_DK : COL_SURFACE2);
+    ui_fb_draw_round_rect(486, 220, 136, 50, 12, cfg->demo_fallback ? COL_GREEN : COL_BORDER);
+    ui_fb_draw_text(498, 238, cfg->demo_fallback ? "Demo: ON" : "Demo: OFF",
+                    cfg->demo_fallback ? COL_GREEN : COL_MUTED, 1, 11);
+
+    bool web_on = web_server_is_running();
+    ui_fb_fill_round_rect(632, 220, 136, 50, 12, web_on ? COL_GREEN_DK : COL_SURFACE2);
+    ui_fb_draw_round_rect(632, 220, 136, 50, 12, web_on ? COL_GREEN : COL_BORDER);
+    ui_fb_draw_text(650, 238, web_on ? "Web: ON" : "Web: OFF",
+                    web_on ? COL_GREEN : COL_MUTED, 1, 10);
 
     // Row 3 (y=280, h=50): 2 side-by-side buttons: [BLE Toggle] + [Auto-Sleep Timer]
     ui_fb_fill_round_rect(486, 280, 136, 50, 12, cfg->ble_enabled ? COL_BLUE_DK : COL_SURFACE2);
@@ -642,6 +734,7 @@ void ui_cockpit_render(void)
     switch (s_tab) {
     case UI_TAB_AGENTS:   draw_tab_agents(&s_render_snap); break;
     case UI_TAB_SERVICES: draw_tab_services(&s_render_snap); break;
+    case UI_TAB_UART:     draw_tab_uart(&wifi, &cfg); break;
     case UI_TAB_SETTINGS: draw_tab_settings(&wifi, &cfg); break;
     default:              draw_tab_overview(&s_render_snap); break;
     }
@@ -682,14 +775,42 @@ void ui_cockpit_handle_touch(int x, int y)
         return;
     }
 
-    // Bottom Dock
+    // Bottom Dock (5 tabs + Sleep)
     if (y >= 422) {
         s_font_menu_open = false;
-        if (hit(x, y, 14, 430, 166, 42))  { s_tab = UI_TAB_OVERVIEW; return; }
-        if (hit(x, y, 190, 430, 166, 42)) { s_tab = UI_TAB_AGENTS; return; }
-        if (hit(x, y, 366, 430, 166, 42)) { s_tab = UI_TAB_SERVICES; return; }
-        if (hit(x, y, 542, 430, 166, 42)) { s_tab = UI_TAB_SETTINGS; return; }
-        if (hit(x, y, 722, 430, 64, 42))  { s_dimmed = true; mimo_usb_set_blank(true); return; }
+        if (hit(x, y, 12, 430, 136, 42))  { s_tab = UI_TAB_OVERVIEW; return; }
+        if (hit(x, y, 156, 430, 136, 42)) { s_tab = UI_TAB_AGENTS; return; }
+        if (hit(x, y, 300, 430, 136, 42)) { s_tab = UI_TAB_SERVICES; return; }
+        if (hit(x, y, 444, 430, 136, 42)) { s_tab = UI_TAB_UART; return; }
+        if (hit(x, y, 588, 430, 136, 42)) { s_tab = UI_TAB_SETTINGS; return; }
+        if (hit(x, y, 732, 430, 56, 42))  { s_dimmed = true; mimo_usb_set_blank(true); return; }
+    }
+
+    // UART / USB-IP Tab Controls
+    if (s_tab == UI_TAB_UART) {
+        if (hit(x, y, 14, 374, 184, 40)) {
+            usb_uart_set_paused(!usb_uart_is_paused());
+            return;
+        }
+        if (hit(x, y, 210, 374, 184, 40)) {
+            usb_uart_clear_log();
+            return;
+        }
+        if (hit(x, y, 406, 374, 184, 40)) {
+            usb_uart_status_t us = {0};
+            usb_uart_get_status(&us);
+            if (us.baudrate == 115200) usb_uart_set_baudrate(921600);
+            else if (us.baudrate == 921600) usb_uart_set_baudrate(9600);
+            else usb_uart_set_baudrate(115200);
+            return;
+        }
+        if (hit(x, y, 602, 374, 184, 40)) {
+            deck_config_t cfg;
+            deck_config_get(&cfg);
+            cfg.usbip_force = !cfg.usbip_force;
+            deck_config_save(&cfg);
+            return;
+        }
     }
 
     // Agents Tab STOP buttons
@@ -741,9 +862,19 @@ void ui_cockpit_handle_touch(int x, int y)
             deck_config_save(&cfg);
             return;
         }
-        if (hit(x, y, 486, 220, 282, 50)) {
+        if (hit(x, y, 486, 220, 136, 50)) {
             cfg.demo_fallback = !cfg.demo_fallback;
             deck_config_save(&cfg);
+            return;
+        }
+        if (hit(x, y, 632, 220, 136, 50)) {
+            if (web_server_is_running()) {
+                s_web_forced = false;
+                web_server_stop();
+            } else {
+                s_web_forced = true;
+                web_server_start();
+            }
             return;
         }
         if (hit(x, y, 486, 280, 136, 50)) {

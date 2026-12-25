@@ -23,6 +23,7 @@
 #include "wifi_portal.h"
 
 static const char *TAG = "web_srv";
+static httpd_handle_t s_srv = NULL;
 
 static esp_err_t send_json(httpd_req_t *req, const char *json)
 {
@@ -271,6 +272,8 @@ static esp_err_t h_config_post(httpd_req_t *req)
     }
     if ((it = cJSON_GetObjectItem(j, "sleep_min")) && cJSON_IsNumber(it))
         cfg.sleep_min = (uint8_t)it->valuedouble;
+    if ((it = cJSON_GetObjectItem(j, "usbip_force")) && cJSON_IsBool(it))
+        cfg.usbip_force = cJSON_IsTrue(it);
     if ((it = cJSON_GetObjectItem(j, "poll_ms")) && cJSON_IsNumber(it))
         cfg.poll_ms = (uint32_t)it->valuedouble;
     if ((it = cJSON_GetObjectItem(j, "lan_url")) && cJSON_IsString(it))
@@ -534,14 +537,15 @@ static esp_err_t h_ota_upload(httpd_req_t *req)
 
 esp_err_t web_server_start(void)
 {
+    if (s_srv) return ESP_OK;
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.max_uri_handlers = 20;
     cfg.stack_size = 10240;
     cfg.lru_purge_enable = true;
 
-    httpd_handle_t srv = NULL;
-    esp_err_t err = httpd_start(&srv, &cfg);
+    esp_err_t err = httpd_start(&s_srv, &cfg);
     if (err != ESP_OK) {
+        s_srv = NULL;
         ESP_LOGE(TAG, "httpd_start failed: %s", esp_err_to_name(err));
         return err;
     }
@@ -565,8 +569,21 @@ esp_err_t web_server_start(void)
         { .uri = "/api/ota/upload",   .method = HTTP_POST, .handler = h_ota_upload },
     };
     for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); i++) {
-        httpd_register_uri_handler(srv, &uris[i]);
+        httpd_register_uri_handler(s_srv, &uris[i]);
     }
     ESP_LOGI(TAG, "Web server started on port 80");
     return ESP_OK;
+}
+
+void web_server_stop(void)
+{
+    if (!s_srv) return;
+    httpd_stop(s_srv);
+    s_srv = NULL;
+    ESP_LOGI(TAG, "Web server stopped (Display-first RAM saving)");
+}
+
+bool web_server_is_running(void)
+{
+    return s_srv != NULL;
 }

@@ -68,7 +68,7 @@ svg{width:15px;height:15px;flex-shrink:0}
     <span class="dot" id="dStatus"></span>
     <span id="pHost">Mission Deck</span>
     <span class="pill" id="pMode">PREVIEW</span>
-    <span class="pill" id="pVer" style="color:var(--blue)">v2.8.3</span>
+    <span class="pill" id="pVer" style="color:var(--blue)">v3.0.0</span>
   </div>
   <div class="seg">
     <button class="on" id="tabDash" onclick="setTab('dash')">
@@ -243,7 +243,7 @@ svg{width:15px;height:15px;flex-shrink:0}
         <div style="margin-top:14px;padding-top:10px;border-top:1px solid var(--bd)">
           <div class="row" style="font-size:12px;color:var(--mut);margin-bottom:6px">
             <span>Wi-Fi OTA Firmware Update (.bin)</span>
-            <span id="otaVer" style="color:var(--blue);font-family:var(--mono)">Current: v2.8.3</span>
+            <span id="otaVer" style="color:var(--blue);font-family:var(--mono)">Current: v3.0.0</span>
           </div>
           <div class="row">
             <input id="otaFile" type="file" accept=".bin" style="font-size:12px;flex:1">
