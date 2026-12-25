@@ -429,11 +429,16 @@ async function collectOpenCodeAgents() {
         if (perm.metadata?.description) parts.push(String(perm.metadata.description));
         if (perm.metadata?.command) parts.push(String(perm.metadata.command));
         if (perm.metadata?.filepath) parts.push(String(perm.metadata.filepath));
+        if (Array.isArray(perm.resources) && perm.resources.length) {
+          const resStr = perm.resources.join('\n');
+          if (!parts.some((p) => p.includes(resStr))) parts.push(resStr);
+        }
         if (Array.isArray(perm.patterns) && perm.patterns.length) {
           const pat = perm.patterns.join(', ');
           if (!parts.some((p) => p.includes(pat))) parts.push(pat);
         }
-        const cmdDetail = parts.join('\n') || perm.permission || perm.title || 'Permission requested';
+        const permAction = perm.action || perm.permission || perm.type || 'Permission';
+        const cmdDetail = parts.join('\n') || perm.title || permAction || 'Permission requested';
         agents.push({
           id: String(sid).slice(0, 38),
           source: 'OPENCODE',
@@ -442,7 +447,7 @@ async function collectOpenCodeAgents() {
           state: 'WAITING_APPROVAL',
           focus: String(cmdDetail).replace(/\s+/g, ' ').slice(0, 90),
           elapsed_sec: 0,
-          prompt_title: `OpenCode: ${perm.permission || perm.type || 'Permission'}`,
+          prompt_title: `OpenCode: ${permAction}`,
           prompt_detail: String(cmdDetail).slice(0, 250),
           approval_id: String(perm.id).slice(0, 38),
         });
@@ -679,22 +684,23 @@ async function executeAction(act) {
         console.log(`[OPENCODE] stop/interrupt ${sid} -> HTTP ${res.status}`);
       } else if (act.approval_id) {
         const replyVal = act.action === 'approve' ? 'once' : 'reject';
-        // Try OpenCode v2.x /api/session/{sid}/permission/{reqId}/reply first, fallback to legacy
+        // OpenCode v2.6.6+ uses {"decision": "once"|"always"|"reject"} -> HTTP 204
         let res = sid
           ? await fetch(`${base}/api/session/${encodeURIComponent(sid)}/permission/${encodeURIComponent(act.approval_id)}/reply`, {
               method: 'POST',
               headers: ocHeaders,
-              body: JSON.stringify({ reply: replyVal }),
+              body: JSON.stringify({ decision: replyVal }),
             })
           : { status: 404 };
         if (res.status === 404) {
+          // Legacy OpenCode v1 fallback
           res = await fetch(`${base}/permission/${encodeURIComponent(act.approval_id)}/reply?${q}`, {
             method: 'POST',
             headers: ocHeaders,
             body: JSON.stringify({ reply: replyVal }),
           });
         }
-        console.log(`[OPENCODE] permission ${act.approval_id} reply=${replyVal} -> HTTP ${res.status}`);
+        console.log(`[OPENCODE] permission ${act.approval_id} decision=${replyVal} -> HTTP ${res.status}`);
       }
     } catch (e) {
       console.warn(`[OPENCODE] action error: ${e.message}`);
