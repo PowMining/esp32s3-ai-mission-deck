@@ -68,7 +68,7 @@ svg{width:15px;height:15px;flex-shrink:0}
     <span class="dot" id="dStatus"></span>
     <span id="pHost">Mission Deck</span>
     <span class="pill" id="pMode">PREVIEW</span>
-    <span class="pill" id="pVer" style="color:var(--blue)">v3.0.0</span>
+    <span class="pill" id="pVer" style="color:var(--blue)">v3.1.0</span>
   </div>
   <div class="seg">
     <button class="on" id="tabDash" onclick="setTab('dash')">

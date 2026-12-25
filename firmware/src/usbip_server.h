@@ -11,6 +11,7 @@
 typedef struct {
     bool device_exported;
     bool client_attached;
+    bool remote_tunnel_online;
     uint16_t vid;
     uint16_t pid;
     uint8_t dev_addr;

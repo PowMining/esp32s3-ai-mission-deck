@@ -15,8 +15,10 @@
  *   node index.mjs --mode lan --esp http://zorin-deck.local --demo
  */
 
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
@@ -52,6 +54,201 @@ const OC_SESS_DIR = new Map();
 let lastActionSeq = 0;
 let lastTelemetryPayload = null;
 let cloudBackoffUntil = 0;
+let lastServiceLog = { name: '', lines: [], ts: 0 };
+
+// Reverse USB/IP Tunnel over WebSocket (/ws/usbip <-> local TCP 127.0.0.1:3240)
+let usbipWsSock = null;
+let usbipLocalCli = null;
+let usbipWsBuf = Buffer.alloc(0);
+
+function wsSendFrame(sock, opcode, payloadBuf) {
+  if (!sock || sock.destroyed) return false;
+  const data = payloadBuf || Buffer.alloc(0);
+  const len = data.length;
+  let hdr;
+  if (len < 126) {
+    hdr = Buffer.alloc(2);
+    hdr[0] = 0x80 | (opcode & 0x0F);
+    hdr[1] = len;
+  } else if (len < 65536) {
+    hdr = Buffer.alloc(4);
+    hdr[0] = 0x80 | (opcode & 0x0F);
+    hdr[1] = 126;
+    hdr.writeUInt16BE(len, 2);
+  } else {
+    hdr = Buffer.alloc(10);
+    hdr[0] = 0x80 | (opcode & 0x0F);
+    hdr[1] = 127;
+    hdr.writeBigUInt64BE(BigInt(len), 2);
+  }
+  try {
+    sock.write(Buffer.concat([hdr, data]));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function usbipTunnelSend(typeByte, payloadBuf) {
+  if (!usbipWsSock || usbipWsSock.destroyed) return false;
+  const pkt = payloadBuf && payloadBuf.length
+    ? Buffer.concat([Buffer.from([typeByte]), payloadBuf])
+    : Buffer.from([typeByte]);
+  return wsSendFrame(usbipWsSock, 0x02, pkt);
+}
+
+function handleUsbipWsUpgrade(req, socket, head) {
+  if (req.headers['cf-connecting-ip'] && CFG.apiToken) {
+    const auth = String(req.headers.authorization || '');
+    if (auth !== `Bearer ${CFG.apiToken}`) {
+      socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+  }
+  const key = req.headers['sec-websocket-key'];
+  if (!key) {
+    socket.write('HTTP/1.1 400 Bad Request\r\n\r\n');
+    socket.destroy();
+    return;
+  }
+  const accept = crypto
+    .createHash('sha1')
+    .update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11')
+    .digest('base64');
+  socket.write(
+    'HTTP/1.1 101 Switching Protocols\r\n' +
+    'Upgrade: websocket\r\n' +
+    'Connection: Upgrade\r\n' +
+    `Sec-WebSocket-Accept: ${accept}\r\n\r\n`
+  );
+  socket.setNoDelay(true);
+
+  if (usbipWsSock && usbipWsSock !== socket) {
+    try { usbipWsSock.destroy(); } catch {}
+  }
+  usbipWsSock = socket;
+  usbipWsBuf = head && head.length ? Buffer.from(head) : Buffer.alloc(0);
+  console.log('[USB/IP-TUNNEL] Remote ESP32 connected on /ws/usbip -> local 127.0.0.1:3240 ready!');
+
+  const processWsBuf = () => {
+    while (usbipWsBuf.length >= 2) {
+      const b0 = usbipWsBuf[0];
+      const b1 = usbipWsBuf[1];
+      const opcode = b0 & 0x0F;
+      const masked = (b1 & 0x80) !== 0;
+      let plen = b1 & 0x7F;
+      let off = 2;
+      if (plen === 126) {
+        if (usbipWsBuf.length < 4) return;
+        plen = usbipWsBuf.readUInt16BE(2);
+        off = 4;
+      } else if (plen === 127) {
+        if (usbipWsBuf.length < 10) return;
+        plen = Number(usbipWsBuf.readBigUInt64BE(2));
+        off = 10;
+      }
+      const maskLen = masked ? 4 : 0;
+      if (usbipWsBuf.length < off + maskLen + plen) return;
+      const payload = Buffer.alloc(plen);
+      if (masked) {
+        const mask = usbipWsBuf.subarray(off, off + 4);
+        const raw = usbipWsBuf.subarray(off + 4, off + 4 + plen);
+        for (let i = 0; i < plen; i++) payload[i] = raw[i] ^ mask[i & 3];
+      } else {
+        usbipWsBuf.copy(payload, 0, off, off + plen);
+      }
+      usbipWsBuf = usbipWsBuf.subarray(off + maskLen + plen);
+
+      if (opcode === 0x08) {
+        socket.destroy();
+        return;
+      }
+      if (opcode === 0x09) {
+        wsSendFrame(socket, 0x0A, payload);
+        continue;
+      }
+      if (opcode === 0x02 && payload.length >= 1) {
+        const mtype = payload[0];
+        const body = payload.subarray(1);
+        if (mtype === 0x02 && usbipLocalCli && !usbipLocalCli.destroyed) {
+          usbipLocalCli.write(body);
+        } else if (mtype === 0x03 && usbipLocalCli) {
+          try { usbipLocalCli.end(); } catch {}
+          usbipLocalCli = null;
+        }
+      }
+    }
+  };
+
+  socket.on('data', (chunk) => {
+    usbipWsBuf = Buffer.concat([usbipWsBuf, chunk]);
+    processWsBuf();
+  });
+  socket.on('close', () => {
+    if (usbipWsSock === socket) {
+      usbipWsSock = null;
+      if (usbipLocalCli) {
+        try { usbipLocalCli.destroy(); } catch {}
+        usbipLocalCli = null;
+      }
+      console.log('[USB/IP-TUNNEL] Remote ESP32 disconnected');
+    }
+  });
+  socket.on('error', () => {
+    try { socket.destroy(); } catch {}
+  });
+  if (usbipWsBuf.length) processWsBuf();
+}
+
+function startLocalUsbipProxy() {
+  const port = CFG.usbipProxyPort || 3240;
+  const tcp = net.createServer((cli) => {
+    cli.setNoDelay(true);
+    if (!usbipWsSock || usbipWsSock.destroyed) {
+      cli.destroy();
+      return;
+    }
+    if (usbipLocalCli) {
+      try { usbipLocalCli.destroy(); } catch {}
+    }
+    usbipLocalCli = cli;
+    usbipTunnelSend(0x01, null); // OPEN session on ESP32
+
+    cli.on('data', (chunk) => {
+      usbipTunnelSend(0x02, chunk); // DATA -> ESP32
+    });
+    cli.on('close', () => {
+      if (usbipLocalCli === cli) {
+        usbipLocalCli = null;
+        usbipTunnelSend(0x03, null); // CLOSE
+      }
+    });
+    cli.on('error', () => {
+      try { cli.destroy(); } catch {}
+    });
+  });
+  tcp.on('error', (err) => {
+    console.warn(`[USB/IP-PROXY] Port ${port} unavailable: ${err.message}`);
+  });
+  tcp.listen(port, '127.0.0.1', () => {
+    console.log(`[USB/IP-PROXY] Local USB/IP proxy listening on 127.0.0.1:${port} (use: usbip list -r 127.0.0.1)`);
+  });
+  setInterval(() => {
+    if (usbipWsSock && !usbipWsSock.destroyed) {
+      wsSendFrame(usbipWsSock, 0x09, Buffer.from('ping'));
+    }
+  }, 20000);
+}
+
+function saveConfigDisk() {
+  try {
+    const cfgPath = path.join(__dirname, 'config.json');
+    fs.writeFileSync(cfgPath, JSON.stringify(CFG, null, 2));
+  } catch (e) {
+    console.warn(`[BRIDGE] saveConfig error: ${e.message}`);
+  }
+}
 
 function targetHeaders() {
   const h = { 'Content-Type': 'application/json' };
@@ -651,6 +848,62 @@ async function executeAction(act) {
     DECISIONS.set(act.approval_id, { action: act.action, ts: Date.now() });
   }
 
+  if (act.action === 'svc_logs' || act.action === 'svc_restart' || act.action === 'svc_stop' || act.action === 'svc_start') {
+    const svcName = String(act.payload || act.agent_id || '').trim();
+    const svcObj = (CFG.services || []).find((s) => s.name === svcName);
+    const userUnit = svcObj?.userSystemd || (svcName === 'opencode' ? 'opencode-web.service' : '');
+    const sysUnit = svcObj?.systemd || '';
+    const op = act.action.replace('svc_', '');
+    let outLines = [];
+
+    if (op === 'logs') {
+      let raw = '';
+      if (userUnit) {
+        raw = await runCmd('journalctl', ['--user', '-u', userUnit, '-n', '10', '--no-pager', '-o', 'cat'], 2500);
+      } else if (sysUnit) {
+        raw = await runCmd('journalctl', ['-u', sysUnit, '-n', '10', '--no-pager', '-o', 'cat'], 2500);
+        if (!raw) raw = await runCmd('systemctl', ['status', sysUnit, '--no-pager', '-n', '8'], 2500);
+      } else if (svcObj?.process) {
+        raw = await runCmd('pgrep', ['-af', svcObj.process], 1500);
+      }
+      outLines = raw
+        ? raw.split('\n').filter(Boolean).slice(-8).map((l) => l.slice(0, 90))
+        : [`No recent logs for ${svcName}`];
+    } else {
+      let okMsg = '';
+      if (userUnit) {
+        const r = await runCmd('systemctl', ['--user', op, userUnit], 5000);
+        okMsg = `[OK] systemctl --user ${op} ${userUnit} ${r}`;
+      } else if (sysUnit) {
+        const r = await runCmd('sudo', ['-n', 'systemctl', op, sysUnit], 5000);
+        const st = await runCmd('systemctl', ['is-active', sysUnit], 1500);
+        okMsg = `[SYS] ${op} ${sysUnit} -> status: ${st || r || 'requires sudoers'}`;
+      } else if (svcObj?.process && op === 'stop') {
+        await runCmd('pkill', ['-f', svcObj.process], 2000);
+        okMsg = `[OK] Stopped process ${svcObj.process}`;
+      } else {
+        okMsg = `[INFO] ${svcName}: ${op} not configured`;
+      }
+      outLines = [okMsg.slice(0, 90)];
+      console.log(`[SVC] ${okMsg}`);
+    }
+    lastServiceLog = { name: svcName, lines: outLines, ts: Date.now() };
+    pushTelemetry().catch(() => {});
+    return;
+  }
+
+  if (act.action === 'sched_toggle') {
+    const idx = Number(act.payload);
+    if (Array.isArray(CFG.schedule) && idx >= 0 && idx < CFG.schedule.length) {
+      const cur = CFG.schedule[idx].enabled !== false;
+      CFG.schedule[idx].enabled = !cur;
+      saveConfigDisk();
+      console.log(`[SCHED] #${idx} "${CFG.schedule[idx].title}" -> ${CFG.schedule[idx].enabled ? 'ON' : 'OFF'}`);
+    }
+    pushTelemetry().catch(() => {});
+    return;
+  }
+
   if (HOOK_AGENTS.has(act.agent_id)) {
     const a = HOOK_AGENTS.get(act.agent_id);
     a.state = act.action === 'approve' ? 'RUNNING' : 'IDLE';
@@ -815,8 +1068,16 @@ function startHookServer() {
       service: 'mission-deck-bridge',
       mode: IS_CLOUD ? 'cloud' : 'lan',
       deviceId: CFG.deviceId,
+      usbip_remote_online: Boolean(usbipWsSock && !usbipWsSock.destroyed),
       target: IS_CLOUD ? telemetryEndpoint() : `http://${getLocalIp()}:${port}/api/deck/${CFG.deviceId}/telemetry`,
     }));
+  });
+  srv.on('upgrade', (req, socket, head) => {
+    if ((req.url || '').startsWith('/ws/usbip')) {
+      handleUsbipWsUpgrade(req, socket, head);
+    } else {
+      socket.destroy();
+    }
   });
   srv.listen(port, '0.0.0.0', () => {
     console.log(`[BRIDGE] Local LAN + Hook API: http://0.0.0.0:${port} (LAN IP: http://${getLocalIp()}:${port})`);
@@ -873,7 +1134,8 @@ async function pushTelemetry() {
       net_tx_kbps: Number(net.tx.toFixed(1)),
     },
     services,
-    schedule: CFG.schedule || [],
+    schedule: (CFG.schedule || []).map((s) => ({ ...s, enabled: s.enabled !== false })),
+    service_log: lastServiceLog.name ? lastServiceLog : undefined,
     agents: mergedAgents,
   };
 
@@ -954,6 +1216,7 @@ if (DEMO_MODE) {
 }
 
 startHookServer();
+startLocalUsbipProxy();
 console.log(`[BRIDGE] Mode=${IS_CLOUD ? 'CLOUDFLARE RELAY' : 'LOCAL LAN (PULL :8787)'} DeviceID=${CFG.deviceId}`);
 pushTelemetry();
 const pushMs = IS_CLOUD ? Math.max(10000, CFG.pushIntervalMs || 10000) : (CFG.pushIntervalMs || 2000);

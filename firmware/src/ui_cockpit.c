@@ -23,6 +23,7 @@ static ui_tab_t s_tab = UI_TAB_OVERVIEW;
 static bool s_dimmed = false;
 static bool s_font_menu_open = false;
 static bool s_web_forced = false;
+static int s_selected_svc = -1;
 static int64_t s_last_activity_ms = 0;
 static mission_snapshot_t s_render_snap;
 static mission_snapshot_t s_touch_snap;
@@ -377,27 +378,93 @@ static void draw_tab_services(const mission_snapshot_t *snap)
     ui_fb_draw_round_rect(14, 54, 380, 358, 16, COL_BORDER);
     ui_fb_draw_icon16(28, 66, ICON_SERVER, COL_GREEN);
     ui_fb_draw_text(52, 66, "SERVER SERVICES", COL_MUTED, 2, 18);
+    ui_fb_draw_text(294, 70, "Tap to manage", COL_DIM, 1, 14);
 
     for (int i = 0; i < snap->service_count && i < 10; i++) {
         int y = 98 + i * 30;
-        ui_fb_fill_circle(36, y + 6, 5, snap->services[i].active ? COL_GREEN : COL_RED);
-        ui_fb_draw_text(50, y + 2, snap->services[i].name, COL_TEXT, 1, 22);
-        ui_fb_draw_text(270, y + 2, snap->services[i].status,
-                        snap->services[i].active ? COL_GREEN : COL_RED, 1, 12);
-        ui_fb_fill_rect(28, y + 22, 352, 1, COL_SURFACE2);
+        ui_fb_fill_circle(36, y + 8, 5, snap->services[i].active ? COL_GREEN : COL_RED);
+        ui_fb_draw_text(50, y + 2, snap->services[i].name, COL_TEXT, 1, 20);
+        ui_fb_draw_text(266, y + 2, snap->services[i].status,
+                        snap->services[i].active ? COL_GREEN : COL_RED, 1, 10);
+        ui_fb_draw_text(366, y + 2, ">", COL_MUTED, 1, 2);
+        ui_fb_fill_rect(28, y + 24, 352, 1, COL_SURFACE2);
     }
 
     ui_fb_fill_round_rect(406, 54, 380, 358, 16, COL_SURFACE);
     ui_fb_draw_round_rect(406, 54, 380, 358, 16, COL_BORDER);
     ui_fb_draw_icon16(420, 66, ICON_CALENDAR, COL_ORANGE);
     ui_fb_draw_text(444, 66, "SCHEDULE", COL_MUTED, 2, 14);
+    ui_fb_draw_text(678, 70, "Tap ON/OFF", COL_DIM, 1, 12);
 
     for (int i = 0; i < snap->schedule_count && i < 6; i++) {
         int y = 100 + i * 48;
-        ui_fb_fill_round_rect(418, y, 356, 40, 10, snap->schedules[i].highlight ? COL_ORANGE_DK : COL_SURFACE2);
-        ui_fb_draw_text(428, y + 8, snap->schedules[i].time_str, COL_ORANGE, 1, 12);
-        ui_fb_draw_text(428, y + 22, snap->schedules[i].title, COL_TEXT, 1, 41);
+        bool on = snap->schedules[i].enabled;
+        uint16_t row_bg = on ? (snap->schedules[i].highlight ? COL_ORANGE_DK : COL_SURFACE2) : COL_BG;
+        ui_fb_fill_round_rect(418, y, 356, 40, 10, row_bg);
+        ui_fb_draw_round_rect(418, y, 356, 40, 10, on ? COL_BORDER : COL_SURFACE2);
+        ui_fb_draw_text(428, y + 6, snap->schedules[i].time_str, on ? COL_ORANGE : COL_DIM, 1, 10);
+        ui_fb_draw_text(428, y + 22, snap->schedules[i].title, on ? COL_TEXT : COL_MUTED, 1, 32);
+
+        // Apple-style ON / OFF Toggle Pill
+        ui_fb_fill_round_rect(714, y + 8, 52, 24, 12, on ? COL_GREEN_DK : COL_SURFACE2);
+        ui_fb_draw_round_rect(714, y + 8, 52, 24, 12, on ? COL_GREEN : COL_BORDER);
+        ui_fb_draw_text(on ? 729 : 725, y + 13, on ? "ON" : "OFF", on ? COL_GREEN : COL_MUTED, 1, 4);
     }
+}
+
+static void draw_service_sheet(const mission_snapshot_t *snap, int idx)
+{
+    if (idx < 0 || idx >= snap->service_count) return;
+    const zorin_service_t *svc = &snap->services[idx];
+
+    ui_fb_fill_round_rect(36, 32, 728, 412, 20, COL_SURFACE);
+    ui_fb_draw_round_rect(36, 32, 728, 412, 20, svc->active ? COL_BLUE : COL_ORANGE);
+    ui_fb_draw_round_rect(37, 33, 726, 410, 19, svc->active ? COL_BLUE : COL_ORANGE);
+
+    // Header
+    ui_fb_fill_round_rect(54, 48, 692, 40, 12, COL_SURFACE2);
+    ui_fb_fill_circle(74, 68, 6, svc->active ? COL_GREEN : COL_RED);
+    ui_fb_draw_text(90, 58, svc->name, COL_TEXT, 2, 24);
+
+    ui_fb_fill_round_rect(632, 56, 102, 24, 12, svc->active ? COL_GREEN_DK : COL_RED_DK);
+    ui_fb_draw_round_rect(632, 56, 102, 24, 12, svc->active ? COL_GREEN : COL_RED);
+    ui_fb_draw_text(650, 61, svc->active ? "ACTIVE" : "STOPPED", svc->active ? COL_GREEN : COL_RED, 1, 9);
+
+    // Log Output Box
+    ui_fb_fill_round_rect(54, 98, 692, 232, 14, COL_BLACK);
+    ui_fb_draw_round_rect(54, 98, 692, 232, 14, COL_BORDER);
+    ui_fb_draw_text(68, 108, "SERVICE LOGS (LIVE FROM ZORIN)", COL_MUTED, 1, 36);
+    ui_fb_fill_rect(68, 128, 664, 1, COL_BORDER);
+
+    if (strcmp(snap->svc_log_name, svc->name) == 0 && snap->svc_log_count > 0) {
+        for (int i = 0; i < snap->svc_log_count && i < 8; i++) {
+            uint16_t col = COL_TEXT;
+            if (strstr(snap->svc_log_lines[i], "ERR") || strstr(snap->svc_log_lines[i], "fail")) col = COL_RED;
+            else if (strstr(snap->svc_log_lines[i], "WARN") || strstr(snap->svc_log_lines[i], "warn")) col = COL_ORANGE;
+            ui_fb_draw_text(68, 136 + i * 22, snap->svc_log_lines[i], col, 1, 78);
+        }
+    } else {
+        ui_fb_draw_text(68, 152, "Fetching recent logs from Zorin...", COL_DIM, 1, 48);
+        ui_fb_draw_text(68, 178, "Tap 'View Log' to refresh, or Restart / Stop service below.", COL_DIM, 1, 64);
+    }
+
+    // 4 Action Buttons (y=346, h=72)
+    ui_fb_fill_round_rect(54, 346, 164, 72, 14, COL_BLUE_DK);
+    ui_fb_draw_round_rect(54, 346, 164, 72, 14, COL_BLUE);
+    ui_fb_draw_text(90, 374, "View Log", COL_BLUE, 2, 10);
+
+    ui_fb_fill_round_rect(230, 346, 164, 72, 14, COL_ORANGE_DK);
+    ui_fb_draw_round_rect(230, 346, 164, 72, 14, COL_ORANGE);
+    ui_fb_draw_text(268, 374, "Restart", COL_ORANGE, 2, 8);
+
+    ui_fb_fill_round_rect(406, 346, 164, 72, 14, svc->active ? COL_RED_DK : COL_GREEN_DK);
+    ui_fb_draw_round_rect(406, 346, 164, 72, 14, svc->active ? COL_RED : COL_GREEN);
+    ui_fb_draw_text(svc->active ? 462 : 458, 374, svc->active ? "Stop" : "Start",
+                    svc->active ? COL_RED : COL_GREEN, 2, 6);
+
+    ui_fb_fill_round_rect(582, 346, 164, 72, 14, COL_SURFACE2);
+    ui_fb_draw_round_rect(582, 346, 164, 72, 14, COL_BORDER);
+    ui_fb_draw_text(632, 374, "Close", COL_TEXT, 2, 6);
 }
 
 static void draw_tab_uart(const wifi_portal_status_t *wifi, const deck_config_t *cfg)
@@ -420,6 +487,11 @@ static void draw_tab_uart(const wifi_portal_status_t *wifi, const deck_config_t 
                  my_ip, us.tcp_client_connected ? "[CLI]" : "");
         ui_fb_fill_circle(28, 70, 5, COL_GREEN);
         ui_fb_draw_text(40, 62, hdr, COL_TEXT, 1, 84);
+    } else if (ip.device_exported && ip.remote_tunnel_online) {
+        snprintf(hdr, sizeof(hdr), "USB/IP REMOTE OK  bus 1-%u (%04X:%04X)  |  Zorin: usbip attach -r 127.0.0.1 -b 1-%u",
+                 (unsigned)ip.dev_addr, ip.vid, ip.pid, (unsigned)ip.dev_addr);
+        ui_fb_fill_circle(28, 70, 5, COL_GREEN);
+        ui_fb_draw_text(40, 62, hdr, COL_GREEN, 1, 86);
     } else if (ip.device_exported) {
         snprintf(hdr, sizeof(hdr), "USB/IP :3240  bus 1-%u (%04X:%04X)  |  usbip attach -r %s -b 1-%u",
                  (unsigned)ip.dev_addr, ip.vid, ip.pid, my_ip, (unsigned)ip.dev_addr);
@@ -438,8 +510,9 @@ static void draw_tab_uart(const wifi_portal_status_t *wifi, const deck_config_t 
     int n = usb_uart_copy_recent_lines(s_uart_vis, 16);
     if (n == 0) {
         ui_fb_draw_text(28, 120, "Waiting for USB-UART (CP2102 / CH340 / FTDI / CDC) or USB/IP device...", COL_DIM, 1, 78);
-        ui_fb_draw_text(28, 144, "On Zorin (USB/IP):  usbip list -r <ESP_IP>  &&  sudo usbip attach -r <ESP_IP> -b 1-X", COL_DIM, 1, 84);
-        ui_fb_draw_text(28, 168, "On Zorin (UART):    nc <ESP_IP> 2323   (or socat PTY)", COL_DIM, 1, 84);
+        ui_fb_draw_text(28, 144, "Zorin Remote (WSS): usbip list -r 127.0.0.1 && sudo usbip attach -r 127.0.0.1 -b 1-X", COL_DIM, 1, 86);
+        ui_fb_draw_text(28, 168, "Zorin Local (LAN):  usbip list -r <ESP_IP>  && sudo usbip attach -r <ESP_IP> -b 1-X", COL_DIM, 1, 86);
+        ui_fb_draw_text(28, 192, "UART Console (TCP): nc <ESP_IP> 2323   (or socat PTY)", COL_DIM, 1, 84);
     } else {
         for (int i = 0; i < n; i++) {
             uint16_t col = COL_TEXT;
@@ -743,6 +816,8 @@ void ui_cockpit_render(void)
 
     if (waiting) {
         draw_approval_sheet(waiting);
+    } else if (s_selected_svc >= 0 && s_selected_svc < s_render_snap.service_count) {
+        draw_service_sheet(&s_render_snap, s_selected_svc);
     }
 }
 
@@ -775,9 +850,33 @@ void ui_cockpit_handle_touch(int x, int y)
         return;
     }
 
+    // Service Detail Modal (View Log / Restart / Stop-Start / Close)
+    if (s_selected_svc >= 0 && s_selected_svc < s_touch_snap.service_count) {
+        const zorin_service_t *svc = &s_touch_snap.services[s_selected_svc];
+        if (hit(x, y, 54, 346, 164, 72)) {
+            mission_state_enqueue_action(svc->name, "SERVICE", "", "svc_logs", svc->name);
+            return;
+        }
+        if (hit(x, y, 230, 346, 164, 72)) {
+            mission_state_enqueue_action(svc->name, "SERVICE", "", "svc_restart", svc->name);
+            return;
+        }
+        if (hit(x, y, 406, 346, 164, 72)) {
+            mission_state_enqueue_action(svc->name, "SERVICE", "",
+                                         svc->active ? "svc_stop" : "svc_start", svc->name);
+            return;
+        }
+        if (hit(x, y, 582, 346, 164, 72) || !hit(x, y, 36, 32, 728, 412)) {
+            s_selected_svc = -1;
+            return;
+        }
+        return;
+    }
+
     // Bottom Dock (5 tabs + Sleep)
     if (y >= 422) {
         s_font_menu_open = false;
+        s_selected_svc = -1;
         if (hit(x, y, 12, 430, 136, 42))  { s_tab = UI_TAB_OVERVIEW; return; }
         if (hit(x, y, 156, 430, 136, 42)) { s_tab = UI_TAB_AGENTS; return; }
         if (hit(x, y, 300, 430, 136, 42)) { s_tab = UI_TAB_SERVICES; return; }
@@ -810,6 +909,30 @@ void ui_cockpit_handle_touch(int x, int y)
             cfg.usbip_force = !cfg.usbip_force;
             deck_config_save(&cfg);
             return;
+        }
+    }
+
+    // Services & Schedule Tab Controls
+    if (s_tab == UI_TAB_SERVICES) {
+        // Left card: Services rows (tap to open Log / Restart / Stop modal)
+        if (x >= 20 && x <= 388 && y >= 94 && y < 400) {
+            int idx = (y - 94) / 30;
+            if (idx >= 0 && idx < s_touch_snap.service_count && idx < 10) {
+                s_selected_svc = idx;
+                mission_state_enqueue_action(s_touch_snap.services[idx].name, "SERVICE", "",
+                                             "svc_logs", s_touch_snap.services[idx].name);
+                return;
+            }
+        }
+        // Right card: Schedule rows (tap to toggle ON / OFF)
+        if (x >= 414 && x <= 780 && y >= 96 && y < 392) {
+            int idx = (y - 96) / 48;
+            if (idx >= 0 && idx < s_touch_snap.schedule_count && idx < 6) {
+                char p[8];
+                snprintf(p, sizeof(p), "%d", idx);
+                mission_state_enqueue_action("", "SCHEDULE", "", "sched_toggle", p);
+                return;
+            }
         }
     }
 

@@ -125,7 +125,7 @@ void mission_state_init(void)
     str_copy(s_state.date_str, sizeof(s_state.date_str), "Waiting for Server...");
     str_copy(s_state.uptime_str, sizeof(s_state.uptime_str), "0m");
     s_state.state_version = 1;
-    push_log_locked("[DECK] Zorin AI Mission Deck v3.0.0 initialized");
+    push_log_locked("[DECK] Zorin AI Mission Deck v3.1.0 initialized");
     push_log_locked("[DECK] Preview Mode active until server connects");
 }
 
@@ -190,15 +190,18 @@ void mission_state_build_preview(mission_snapshot_t *out, const char *server_lab
 
     out->schedule_count = 3;
     str_copy(out->schedules[0].time_str, sizeof(out->schedules[0].time_str), "09:30");
-    str_copy(out->schedules[0].title, sizeof(out->schedules[0].title), "Daily Git Backup");
+    str_copy(out->schedules[0].title, sizeof(out->schedules[0].title), "Git Sync esp32-lab-private");
     str_copy(out->schedules[0].tag, sizeof(out->schedules[0].tag), "CRON");
+    out->schedules[0].enabled = true;
     str_copy(out->schedules[1].time_str, sizeof(out->schedules[1].time_str), "14:00");
     str_copy(out->schedules[1].title, sizeof(out->schedules[1].title), "ESP32-S3 Firmware Build");
     str_copy(out->schedules[1].tag, sizeof(out->schedules[1].tag), "LAB");
     out->schedules[1].highlight = true;
+    out->schedules[1].enabled = true;
     str_copy(out->schedules[2].time_str, sizeof(out->schedules[2].time_str), "22:00");
     str_copy(out->schedules[2].title, sizeof(out->schedules[2].title), "Nightly Zorin Snapshot");
     str_copy(out->schedules[2].tag, sizeof(out->schedules[2].tag), "AUTO");
+    out->schedules[2].enabled = true;
 
     out->agent_count = 3;
     str_copy(out->agents[0].id, sizeof(out->agents[0].id), "preview-oc-1");
@@ -359,6 +362,9 @@ bool mission_state_apply_telemetry_json(const char *json_str, char *err_buf, siz
                 str_copy(dst->tag, sizeof(dst->tag), it->valuestring);
             if ((it = cJSON_GetObjectItem(el, "highlight")) && cJSON_IsBool(it))
                 dst->highlight = cJSON_IsTrue(it);
+            dst->enabled = true;
+            if ((it = cJSON_GetObjectItem(el, "enabled")) && cJSON_IsBool(it))
+                dst->enabled = cJSON_IsTrue(it);
         }
         s_state.schedule_count = n;
     }
@@ -415,6 +421,25 @@ bool mission_state_apply_telemetry_json(const char *json_str, char *err_buf, siz
         }
     }
 
+    cJSON *slog = cJSON_GetObjectItem(root, "service_log");
+    if (cJSON_IsObject(slog)) {
+        cJSON *sn = cJSON_GetObjectItem(slog, "name");
+        cJSON *sl = cJSON_GetObjectItem(slog, "lines");
+        if (sn && cJSON_IsString(sn)) {
+            str_copy(s_state.svc_log_name, sizeof(s_state.svc_log_name), sn->valuestring);
+            s_state.svc_log_count = 0;
+            if (sl && cJSON_IsArray(sl)) {
+                cJSON *el = NULL;
+                cJSON_ArrayForEach(el, sl) {
+                    if (s_state.svc_log_count >= 8) break;
+                    if (cJSON_IsString(el)) {
+                        str_copy(s_state.svc_log_lines[s_state.svc_log_count++], 96, el->valuestring);
+                    }
+                }
+            }
+        }
+    }
+
     s_state.state_version++;
     xSemaphoreGive(s_lock);
     cJSON_Delete(root);
@@ -450,6 +475,14 @@ uint32_t mission_state_enqueue_action(const char *agent_id,
     // Clear local demo alert if user acted on it
     if (agent_id && strncmp(agent_id, "preview-", 8) == 0) {
         s_demo_alert = false;
+    }
+
+    // Optimistically toggle schedule item locally so UI responds immediately
+    if (action && strcmp(action, "sched_toggle") == 0 && payload && payload[0]) {
+        int sidx = atoi(payload);
+        if (sidx >= 0 && sidx < s_state.schedule_count) {
+            s_state.schedules[sidx].enabled = !s_state.schedules[sidx].enabled;
+        }
     }
 
     // Optimistically clear waiting state locally so UI responds instantly
@@ -565,6 +598,7 @@ int mission_state_to_json(char *buf, size_t max_len)
         cJSON_AddStringToObject(o, "title", snap->schedules[i].title);
         cJSON_AddStringToObject(o, "tag", snap->schedules[i].tag);
         cJSON_AddBoolToObject(o, "highlight", snap->schedules[i].highlight);
+        cJSON_AddBoolToObject(o, "enabled", snap->schedules[i].enabled);
         cJSON_AddItemToArray(sched, o);
     }
 

@@ -34,6 +34,7 @@ typedef struct {
     char title[56];
     char tag[16];
     bool highlight;
+    bool enabled;
 } zorin_schedule_t;
 
 typedef struct {
@@ -86,6 +87,10 @@ typedef struct {
 
     int log_count;
     char logs[MISSION_LOG_LINES][MISSION_LOG_LINE_LEN];
+
+    char svc_log_name[24];
+    int svc_log_count;
+    char svc_log_lines[8][96];
 
     uint32_t state_version;
 } mission_snapshot_t;
