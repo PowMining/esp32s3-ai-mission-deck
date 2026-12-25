@@ -129,15 +129,15 @@ static void draw_top_bar(const mission_snapshot_t *snap, bool is_preview,
     if (snap->connected) {
         ui_fb_fill_round_rect(256, 10, 68, 24, 12, COL_GREEN_DK);
         ui_fb_fill_circle(268, 22, 4, COL_GREEN);
-        ui_fb_draw_text(278, 16, "LIVE", COL_GREEN, 1, 5);
+        ui_fb_draw_text_centered(274, 10, 48, 24, "LIVE", COL_GREEN, 1);
     } else if (is_preview) {
         ui_fb_fill_round_rect(256, 10, 86, 24, 12, COL_BLUE_DK);
         ui_fb_fill_circle(268, 22, 4, COL_BLUE);
-        ui_fb_draw_text(278, 16, "PREVIEW", COL_BLUE, 1, 8);
+        ui_fb_draw_text_centered(274, 10, 66, 24, "PREVIEW", COL_BLUE, 1);
     } else {
         ui_fb_fill_round_rect(256, 10, 86, 24, 12, COL_RED_DK);
         ui_fb_fill_circle(268, 22, 4, COL_RED);
-        ui_fb_draw_text(278, 16, "OFFLINE", COL_RED, 1, 8);
+        ui_fb_draw_text_centered(274, 10, 66, 24, "OFFLINE", COL_RED, 1);
     }
 
     // Active AI count pill
@@ -149,16 +149,18 @@ static void draw_top_bar(const mission_snapshot_t *snap, bool is_preview,
     }
     char pill[24];
     snprintf(pill, sizeof(pill), "AI %d", run_cnt);
-    ui_fb_fill_round_rect(350, 10, 74, 24, 12, run_cnt > 0 ? COL_PURPLE_DK : COL_SURFACE2);
-    ui_fb_draw_icon16(358, 14, ICON_SPARKLE, run_cnt > 0 ? COL_PURPLE : COL_MUTED);
-    ui_fb_draw_text(378, 16, pill, run_cnt > 0 ? COL_TEXT : COL_MUTED, 1, 5);
+    ui_fb_draw_button(350, 10, 74, 24, 12,
+                      run_cnt > 0 ? COL_PURPLE_DK : COL_SURFACE2,
+                      run_cnt > 0 ? COL_PURPLE : COL_BORDER,
+                      ICON_SPARKLE, run_cnt > 0 ? COL_PURPLE : COL_MUTED,
+                      pill, run_cnt > 0 ? COL_TEXT : COL_MUTED, 1);
 
     if (wait_cnt > 0) {
         snprintf(pill, sizeof(pill), "%d", wait_cnt);
-        ui_fb_fill_round_rect(430, 10, 48, 24, 12, COL_ORANGE_DK);
-        ui_fb_draw_round_rect(430, 10, 48, 24, 12, COL_ORANGE);
-        ui_fb_draw_icon16(437, 14, ICON_BELL, COL_ORANGE);
-        ui_fb_draw_text(458, 16, pill, COL_ORANGE, 1, 3);
+        ui_fb_draw_button(430, 10, 48, 24, 12,
+                          COL_ORANGE_DK, COL_ORANGE,
+                          ICON_BELL, COL_ORANGE,
+                          pill, COL_ORANGE, 1);
     }
 
     battery_status_t batt = {0};
@@ -190,19 +192,18 @@ static void draw_bottom_dock(void)
     for (int i = 0; i < 5; i++) {
         int x = 12 + i * 144;
         bool on = ((int)s_tab == i);
-        ui_fb_fill_round_rect(x, 430, 136, 42, 12, on ? COL_BLUE_DK : COL_SURFACE2);
-        ui_fb_draw_round_rect(x, 430, 136, 42, 12, on ? COL_BLUE : COL_BORDER);
-        int text_w = ui_fb_measure_text(labels[i], 1);
-        int content_w = 16 + 6 + text_w;
-        int sx = x + (136 - content_w) / 2;
-        ui_fb_draw_icon16(sx, 443, icons[i], on ? COL_BLUE : COL_MUTED);
-        ui_fb_draw_text(sx + 22, 446, labels[i], on ? COL_TEXT : COL_MUTED, 1, 10);
+        ui_fb_draw_button(x, 430, 136, 42, 12,
+                          on ? COL_BLUE_DK : COL_SURFACE2,
+                          on ? COL_BLUE : COL_BORDER,
+                          icons[i], on ? COL_BLUE : COL_MUTED,
+                          labels[i], on ? COL_TEXT : COL_MUTED, 1);
     }
 
     // Sleep / Dim button
-    ui_fb_fill_round_rect(732, 430, 56, 42, 12, COL_SURFACE2);
-    ui_fb_draw_round_rect(732, 430, 56, 42, 12, COL_BORDER);
-    ui_fb_draw_icon16(752, 443, ICON_MOON, COL_MUTED);
+    ui_fb_draw_button(732, 430, 56, 42, 12,
+                      COL_SURFACE2, COL_BORDER,
+                      ICON_MOON, COL_MUTED,
+                      NULL, COL_MUTED, 1);
 }
 
 static void draw_progress_bar(int x, int y, int w, int h, float pct, uint16_t fg)
@@ -354,12 +355,12 @@ static void draw_tab_agents(const mission_snapshot_t *snap)
         ui_fb_draw_text(142, cy + 24, a->focus, COL_MUTED, 1, 50);
 
         ui_fb_fill_round_rect(572, cy + 10, 92, 24, 12, sbg);
-        ui_fb_draw_text(582, cy + 18, slbl, sfg, 1, 9);
+        ui_fb_draw_text_centered(572, cy + 10, 92, 24, slbl, sfg, 1);
 
-        ui_fb_fill_round_rect(676, cy + 8, 88, 28, 10, COL_RED_DK);
-        ui_fb_draw_round_rect(676, cy + 8, 88, 28, 10, COL_RED);
-        ui_fb_draw_icon16(686, cy + 14, ICON_STOP, COL_RED);
-        ui_fb_draw_text(708, cy + 18, "STOP", COL_RED, 1, 5);
+        ui_fb_draw_button(676, cy + 8, 88, 28, 10,
+                          COL_RED_DK, COL_RED,
+                          ICON_STOP, COL_RED,
+                          "STOP", COL_RED, 1);
     }
 
     // Activity Log
@@ -408,7 +409,7 @@ static void draw_tab_services(const mission_snapshot_t *snap)
         // Apple-style ON / OFF Toggle Pill
         ui_fb_fill_round_rect(714, y + 8, 52, 24, 12, on ? COL_GREEN_DK : COL_SURFACE2);
         ui_fb_draw_round_rect(714, y + 8, 52, 24, 12, on ? COL_GREEN : COL_BORDER);
-        ui_fb_draw_text(on ? 729 : 725, y + 13, on ? "ON" : "OFF", on ? COL_GREEN : COL_MUTED, 1, 4);
+        ui_fb_draw_text_centered(714, y + 8, 52, 24, on ? "ON" : "OFF", on ? COL_GREEN : COL_MUTED, 1);
     }
 }
 
@@ -428,7 +429,8 @@ static void draw_service_sheet(const mission_snapshot_t *snap, int idx)
 
     ui_fb_fill_round_rect(632, 56, 102, 24, 12, svc->active ? COL_GREEN_DK : COL_RED_DK);
     ui_fb_draw_round_rect(632, 56, 102, 24, 12, svc->active ? COL_GREEN : COL_RED);
-    ui_fb_draw_text(650, 61, svc->active ? "ACTIVE" : "STOPPED", svc->active ? COL_GREEN : COL_RED, 1, 9);
+    ui_fb_draw_text_centered(632, 56, 102, 24, svc->active ? "ACTIVE" : "STOPPED",
+                             svc->active ? COL_GREEN : COL_RED, 1);
 
     // Log Output Box
     ui_fb_fill_round_rect(54, 98, 692, 232, 14, COL_BLACK);
@@ -448,23 +450,19 @@ static void draw_service_sheet(const mission_snapshot_t *snap, int idx)
         ui_fb_draw_text(68, 178, "Tap 'View Log' to refresh, or Restart / Stop service below.", COL_DIM, 1, 64);
     }
 
-    // 4 Action Buttons (y=346, h=72)
-    ui_fb_fill_round_rect(54, 346, 164, 72, 14, COL_BLUE_DK);
-    ui_fb_draw_round_rect(54, 346, 164, 72, 14, COL_BLUE);
-    ui_fb_draw_text(90, 374, "View Log", COL_BLUE, 2, 10);
-
-    ui_fb_fill_round_rect(230, 346, 164, 72, 14, COL_ORANGE_DK);
-    ui_fb_draw_round_rect(230, 346, 164, 72, 14, COL_ORANGE);
-    ui_fb_draw_text(268, 374, "Restart", COL_ORANGE, 2, 8);
-
-    ui_fb_fill_round_rect(406, 346, 164, 72, 14, svc->active ? COL_RED_DK : COL_GREEN_DK);
-    ui_fb_draw_round_rect(406, 346, 164, 72, 14, svc->active ? COL_RED : COL_GREEN);
-    ui_fb_draw_text(svc->active ? 462 : 458, 374, svc->active ? "Stop" : "Start",
-                    svc->active ? COL_RED : COL_GREEN, 2, 6);
-
-    ui_fb_fill_round_rect(582, 346, 164, 72, 14, COL_SURFACE2);
-    ui_fb_draw_round_rect(582, 346, 164, 72, 14, COL_BORDER);
-    ui_fb_draw_text(632, 374, "Close", COL_TEXT, 2, 6);
+    // 4 Action Buttons (y=346, h=72) — pixel-perfect centered
+    ui_fb_draw_button(54, 346, 164, 72, 14, COL_BLUE_DK, COL_BLUE,
+                      ICON_COUNT, COL_BLUE, "View Log", COL_BLUE, 2);
+    ui_fb_draw_button(230, 346, 164, 72, 14, COL_ORANGE_DK, COL_ORANGE,
+                      ICON_COUNT, COL_ORANGE, "Restart", COL_ORANGE, 2);
+    ui_fb_draw_button(406, 346, 164, 72, 14,
+                      svc->active ? COL_RED_DK : COL_GREEN_DK,
+                      svc->active ? COL_RED : COL_GREEN,
+                      ICON_COUNT, svc->active ? COL_RED : COL_GREEN,
+                      svc->active ? "Stop" : "Start",
+                      svc->active ? COL_RED : COL_GREEN, 2);
+    ui_fb_draw_button(582, 346, 164, 72, 14, COL_SURFACE2, COL_BORDER,
+                      ICON_COUNT, COL_TEXT, "Close", COL_TEXT, 2);
 }
 
 static void draw_tab_uart(const wifi_portal_status_t *wifi, const deck_config_t *cfg)
@@ -527,26 +525,33 @@ static void draw_tab_uart(const wifi_portal_status_t *wifi, const deck_config_t 
         }
     }
 
-    // Bottom 4 Control Buttons (y=374, h=40)
+    // Bottom 4 Control Buttons (y=374, h=40) — pixel-perfect centered
     bool paused = usb_uart_is_paused();
-    ui_fb_fill_round_rect(14, 374, 184, 40, 10, paused ? COL_ORANGE_DK : COL_SURFACE2);
-    ui_fb_draw_round_rect(14, 374, 184, 40, 10, paused ? COL_ORANGE : COL_BORDER);
-    ui_fb_draw_text(58, 386, paused ? "Resume Log" : "Pause Log", paused ? COL_ORANGE : COL_TEXT, 1, 14);
+    ui_fb_draw_button(14, 374, 184, 40, 10,
+                      paused ? COL_ORANGE_DK : COL_SURFACE2,
+                      paused ? COL_ORANGE : COL_BORDER,
+                      ICON_COUNT, COL_TEXT,
+                      paused ? "Resume Log" : "Pause Log",
+                      paused ? COL_ORANGE : COL_TEXT, 1);
 
-    ui_fb_fill_round_rect(210, 374, 184, 40, 10, COL_SURFACE2);
-    ui_fb_draw_round_rect(210, 374, 184, 40, 10, COL_BORDER);
-    ui_fb_draw_text(262, 386, "Clear Log", COL_TEXT, 1, 12);
+    ui_fb_draw_button(210, 374, 184, 40, 10,
+                      COL_SURFACE2, COL_BORDER,
+                      ICON_COUNT, COL_TEXT,
+                      "Clear Log", COL_TEXT, 1);
 
     char b_lbl[24];
     snprintf(b_lbl, sizeof(b_lbl), "Baud: %lu", (unsigned long)us.baudrate);
-    ui_fb_fill_round_rect(406, 374, 184, 40, 10, COL_SURFACE2);
-    ui_fb_draw_round_rect(406, 374, 184, 40, 10, COL_BORDER);
-    ui_fb_draw_text(440, 386, b_lbl, COL_BLUE, 1, 16);
+    ui_fb_draw_button(406, 374, 184, 40, 10,
+                      COL_SURFACE2, COL_BORDER,
+                      ICON_COUNT, COL_BLUE,
+                      b_lbl, COL_BLUE, 1);
 
-    ui_fb_fill_round_rect(602, 374, 184, 40, 10, cfg->usbip_force ? COL_PURPLE_DK : COL_GREEN_DK);
-    ui_fb_draw_round_rect(602, 374, 184, 40, 10, cfg->usbip_force ? COL_PURPLE : COL_GREEN);
-    ui_fb_draw_text(628, 386, cfg->usbip_force ? "Mode: USB/IP" : "Mode: UART+IP",
-                    cfg->usbip_force ? COL_PURPLE : COL_GREEN, 1, 16);
+    ui_fb_draw_button(602, 374, 184, 40, 10,
+                      cfg->usbip_force ? COL_PURPLE_DK : COL_GREEN_DK,
+                      cfg->usbip_force ? COL_PURPLE : COL_GREEN,
+                      ICON_COUNT, cfg->usbip_force ? COL_PURPLE : COL_GREEN,
+                      cfg->usbip_force ? "Mode: USB/IP" : "Mode: UART+IP",
+                      cfg->usbip_force ? COL_PURPLE : COL_GREEN, 1);
 }
 
 static void draw_tab_settings(const wifi_portal_status_t *wifi, const deck_config_t *cfg)
@@ -561,7 +566,7 @@ static void draw_tab_settings(const wifi_portal_status_t *wifi, const deck_confi
     ui_fb_draw_text(52, 66, "SETTINGS & RELAY", COL_MUTED, 2, 20);
     ui_fb_fill_round_rect(368, 63, 72, 24, 10, COL_BLUE_DK);
     ui_fb_draw_round_rect(368, 63, 72, 24, 10, COL_BLUE);
-    ui_fb_draw_text(380, 69, DECK_FW_VERSION, COL_BLUE, 1, 10);
+    ui_fb_draw_text_centered(368, 63, 72, 24, DECK_FW_VERSION, COL_BLUE, 1);
 
     char line[160];
     snprintf(line, sizeof(line), "Mode:       %s", cfg->cloud_mode ? "Cloudflare Relay (HTTPS)" : "Local LAN Direct");
@@ -652,57 +657,65 @@ static void draw_tab_settings(const wifi_portal_status_t *wifi, const deck_confi
     ui_fb_draw_text(486, 66, "DISPLAY & CONTROLS", COL_MUTED, 2, 18);
 
     // Brightness - / [PCT%] / + row (y=100, h=48)
-    ui_fb_fill_round_rect(486, 100, 64, 48, 12, COL_SURFACE2);
-    ui_fb_draw_round_rect(486, 100, 64, 48, 12, COL_BORDER);
-    ui_fb_draw_text(510, 116, "-", COL_TEXT, 2, 1);
+    ui_fb_draw_button(486, 100, 64, 48, 12, COL_SURFACE2, COL_BORDER,
+                      ICON_COUNT, COL_TEXT, "-", COL_TEXT, 2);
 
     char bstr[16];
     snprintf(bstr, sizeof(bstr), "%u%%", (unsigned)cfg->brightness_pct);
     ui_fb_fill_round_rect(558, 100, 138, 48, 12, COL_BG);
     ui_fb_draw_round_rect(558, 100, 138, 48, 12, COL_BORDER);
-    ui_fb_draw_text(572, 106, "BRIGHT", COL_MUTED, 1, 6);
-    ui_fb_draw_text(600, 122, bstr, COL_ORANGE, 2, 5);
+    ui_fb_draw_text_centered(558, 102, 138, 18, "BRIGHTNESS", COL_MUTED, 1);
+    ui_fb_draw_text_centered(558, 120, 138, 26, bstr, COL_ORANGE, 2);
 
-    ui_fb_fill_round_rect(704, 100, 64, 48, 12, COL_SURFACE2);
-    ui_fb_draw_round_rect(704, 100, 64, 48, 12, COL_BORDER);
-    ui_fb_draw_text(728, 116, "+", COL_TEXT, 2, 1);
+    ui_fb_draw_button(704, 100, 64, 48, 12, COL_SURFACE2, COL_BORDER,
+                      ICON_COUNT, COL_TEXT, "+", COL_TEXT, 2);
 
-    // Button 1: Toggle Cloud / LAN (y=160, h=50)
-    ui_fb_fill_round_rect(486, 160, 282, 50, 12, cfg->cloud_mode ? COL_BLUE_DK : COL_SURFACE2);
-    ui_fb_draw_round_rect(486, 160, 282, 50, 12, cfg->cloud_mode ? COL_BLUE : COL_BORDER);
-    ui_fb_draw_icon16(502, 177, ICON_CLOUD, cfg->cloud_mode ? COL_BLUE : COL_MUTED);
-    ui_fb_draw_text(528, 177, cfg->cloud_mode ? "Mode: Cloud" : "Mode: Local", COL_TEXT, 2, 14);
+    // Button 1: Toggle Cloud / LAN (y=160, h=50) — icon & label balanced at scale=1
+    ui_fb_draw_button(486, 160, 282, 50, 12,
+                      cfg->cloud_mode ? COL_BLUE_DK : COL_SURFACE2,
+                      cfg->cloud_mode ? COL_BLUE : COL_BORDER,
+                      ICON_CLOUD, cfg->cloud_mode ? COL_BLUE : COL_MUTED,
+                      cfg->cloud_mode ? "Mode: Cloud Relay" : "Mode: Local LAN",
+                      COL_TEXT, 1);
 
-    // Row 2 (y=220, h=50): 2 side-by-side buttons: [Preview] + [Web Server ON/OFF]
-    ui_fb_fill_round_rect(486, 220, 136, 50, 12, cfg->demo_fallback ? COL_GREEN_DK : COL_SURFACE2);
-    ui_fb_draw_round_rect(486, 220, 136, 50, 12, cfg->demo_fallback ? COL_GREEN : COL_BORDER);
-    ui_fb_draw_text(498, 238, cfg->demo_fallback ? "Demo: ON" : "Demo: OFF",
-                    cfg->demo_fallback ? COL_GREEN : COL_MUTED, 1, 11);
+    // Row 2 (y=220, h=50): 2 side-by-side buttons: [Demo] + [Web Server ON/OFF]
+    ui_fb_draw_button(486, 220, 136, 50, 12,
+                      cfg->demo_fallback ? COL_GREEN_DK : COL_SURFACE2,
+                      cfg->demo_fallback ? COL_GREEN : COL_BORDER,
+                      ICON_COUNT, COL_GREEN,
+                      cfg->demo_fallback ? "Demo: ON" : "Demo: OFF",
+                      cfg->demo_fallback ? COL_GREEN : COL_MUTED, 1);
 
     bool web_on = web_server_is_running();
-    ui_fb_fill_round_rect(632, 220, 136, 50, 12, web_on ? COL_GREEN_DK : COL_SURFACE2);
-    ui_fb_draw_round_rect(632, 220, 136, 50, 12, web_on ? COL_GREEN : COL_BORDER);
-    ui_fb_draw_text(650, 238, web_on ? "Web: ON" : "Web: OFF",
-                    web_on ? COL_GREEN : COL_MUTED, 1, 10);
+    ui_fb_draw_button(632, 220, 136, 50, 12,
+                      web_on ? COL_GREEN_DK : COL_SURFACE2,
+                      web_on ? COL_GREEN : COL_BORDER,
+                      ICON_COUNT, COL_GREEN,
+                      web_on ? "Web: ON" : "Web: OFF",
+                      web_on ? COL_GREEN : COL_MUTED, 1);
 
     // Row 3 (y=280, h=50): 2 side-by-side buttons: [BLE Toggle] + [Auto-Sleep Timer]
-    ui_fb_fill_round_rect(486, 280, 136, 50, 12, cfg->ble_enabled ? COL_BLUE_DK : COL_SURFACE2);
-    ui_fb_draw_round_rect(486, 280, 136, 50, 12, cfg->ble_enabled ? COL_BLUE : COL_BORDER);
-    ui_fb_draw_text(508, 298, cfg->ble_enabled ? "BLE: ON" : "BLE: OFF",
-                    cfg->ble_enabled ? COL_BLUE : COL_MUTED, 1, 10);
+    ui_fb_draw_button(486, 280, 136, 50, 12,
+                      cfg->ble_enabled ? COL_BLUE_DK : COL_SURFACE2,
+                      cfg->ble_enabled ? COL_BLUE : COL_BORDER,
+                      ICON_COUNT, COL_BLUE,
+                      cfg->ble_enabled ? "BLE: ON" : "BLE: OFF",
+                      cfg->ble_enabled ? COL_BLUE : COL_MUTED, 1);
 
     char slp_lbl[16];
     if (cfg->sleep_min == 0) snprintf(slp_lbl, sizeof(slp_lbl), "Auto: Off");
     else snprintf(slp_lbl, sizeof(slp_lbl), "Auto: %um", (unsigned)cfg->sleep_min);
-    ui_fb_fill_round_rect(632, 280, 136, 50, 12, cfg->sleep_min > 0 ? COL_ORANGE_DK : COL_SURFACE2);
-    ui_fb_draw_round_rect(632, 280, 136, 50, 12, cfg->sleep_min > 0 ? COL_ORANGE : COL_BORDER);
-    ui_fb_draw_text(650, 298, slp_lbl, cfg->sleep_min > 0 ? COL_ORANGE : COL_MUTED, 1, 12);
+    ui_fb_draw_button(632, 280, 136, 50, 12,
+                      cfg->sleep_min > 0 ? COL_ORANGE_DK : COL_SURFACE2,
+                      cfg->sleep_min > 0 ? COL_ORANGE : COL_BORDER,
+                      ICON_COUNT, COL_ORANGE,
+                      slp_lbl, cfg->sleep_min > 0 ? COL_ORANGE : COL_MUTED, 1);
 
     // Button 4: Sleep Screen (y=340, h=50)
-    ui_fb_fill_round_rect(486, 340, 282, 50, 12, COL_SURFACE2);
-    ui_fb_draw_round_rect(486, 340, 282, 50, 12, COL_BORDER);
-    ui_fb_draw_icon16(502, 357, ICON_MOON, COL_MUTED);
-    ui_fb_draw_text(528, 357, "Sleep Display", COL_TEXT, 2, 14);
+    ui_fb_draw_button(486, 340, 282, 50, 12,
+                      COL_SURFACE2, COL_BORDER,
+                      ICON_MOON, COL_MUTED,
+                      "Sleep Display", COL_TEXT, 1);
 }
 
 static void draw_approval_sheet(const ai_agent_info_t *a)
@@ -744,24 +757,13 @@ static void draw_approval_sheet(const ai_agent_info_t *a)
                        : (a->focus[0] ? a->focus : "Confirm to proceed with this action.");
     ui_fb_draw_text_wrap(68, 162, 664, 9, detail, COL_TEXT, 1);
 
-    // 3 Sleek Apple Pill Buttons with SF Icons
-    // Approve
-    ui_fb_fill_round_rect(54, 348, 216, 72, 16, COL_GREEN_DK);
-    ui_fb_draw_round_rect(54, 348, 216, 72, 16, COL_GREEN);
-    ui_fb_draw_icon16(82, 376, ICON_CHECK, COL_GREEN);
-    ui_fb_draw_text(108, 375, "Approve", COL_GREEN, 2, 8);
-
-    // Reject
-    ui_fb_fill_round_rect(292, 348, 216, 72, 16, COL_RED_DK);
-    ui_fb_draw_round_rect(292, 348, 216, 72, 16, COL_RED);
-    ui_fb_draw_icon16(324, 376, ICON_CROSS, COL_RED);
-    ui_fb_draw_text(350, 375, "Reject", COL_RED, 2, 7);
-
-    // Stop
-    ui_fb_fill_round_rect(530, 348, 216, 72, 16, COL_SURFACE2);
-    ui_fb_draw_round_rect(530, 348, 216, 72, 16, COL_ORANGE);
-    ui_fb_draw_icon16(572, 376, ICON_STOP, COL_ORANGE);
-    ui_fb_draw_text(598, 375, "Stop", COL_ORANGE, 2, 5);
+    // 3 Sleek Apple Pill Buttons with SF Icons — pixel-perfect centered
+    ui_fb_draw_button(54, 348, 216, 72, 16, COL_GREEN_DK, COL_GREEN,
+                      ICON_CHECK, COL_GREEN, "Approve", COL_GREEN, 2);
+    ui_fb_draw_button(292, 348, 216, 72, 16, COL_RED_DK, COL_RED,
+                      ICON_CROSS, COL_RED, "Reject", COL_RED, 2);
+    ui_fb_draw_button(530, 348, 216, 72, 16, COL_SURFACE2, COL_ORANGE,
+                      ICON_STOP, COL_ORANGE, "Stop", COL_ORANGE, 2);
 }
 
 void ui_cockpit_render(void)

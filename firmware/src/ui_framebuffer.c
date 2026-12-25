@@ -274,6 +274,11 @@ static const aa_font_t *get_aa_font(int scale)
 
 static int draw_glyph_aa(int x, int y, char c, uint16_t fg, const aa_font_t *f)
 {
+    // Crisp LCD S-curve contrast LUT: removes faint blurry halo on 800x480 TN RGB565 panel
+    // while keeping smooth anti-aliased curves and razor-sharp solid stems.
+    static const uint8_t CRISP_LUT[16] = {
+        0, 0, 1, 3, 5, 8, 10, 12, 13, 14, 15, 15, 15, 15, 15, 15
+    };
     if (c < 0x20 || c > 0x7E) c = ' ';
     const aa_glyph_t *g = &f->glyphs[c - 0x20];
     if (g->w > 0 && g->h > 0) {
@@ -283,7 +288,8 @@ static int draw_glyph_aa(int x, int y, char c, uint16_t fg, const aa_font_t *f)
         int total = (int)g->w * (int)g->h;
         for (int idx = 0; idx < total; idx++) {
             uint8_t byte = bm[idx >> 1];
-            uint8_t a4 = (idx & 1) ? (byte & 0x0F) : (byte >> 4);
+            uint8_t raw = (idx & 1) ? (byte & 0x0F) : (byte >> 4);
+            uint8_t a4 = CRISP_LUT[raw];
             if (a4) {
                 int rx = idx % g->w;
                 int ry = idx / g->w;
@@ -292,6 +298,46 @@ static int draw_glyph_aa(int x, int y, char c, uint16_t fg, const aa_font_t *f)
         }
     }
     return g->adv;
+}
+
+// Compute exact visual ink bounding box (width, min_y, max_y) for pixel-perfect button centering
+static void measure_text_visual(const char *utf8_str, int scale, int *out_w, int *out_top, int *out_bot)
+{
+    const aa_font_t *f = get_aa_font(scale);
+    int w = 0;
+    int top = 999;
+    int bot = -999;
+    if (utf8_str && scale >= 1) {
+        const char *p = utf8_str;
+        while (*p) {
+            char c = next_ascii_char(&p);
+            if (!c) break;
+            if (f) {
+                if (c < 0x20 || c > 0x7E) c = ' ';
+                const aa_glyph_t *g = &f->glyphs[c - 0x20];
+                w += g->adv;
+                if (g->w > 0 && g->h > 0) {
+                    int gt = (int)g->yoff;
+                    int gb = (int)g->yoff + (int)g->h;
+                    // Ignore descenders below baseline for optical vertical centering (Apple HIG)
+                    if (gb > (int)f->baseline + 1) gb = (int)f->baseline + 1;
+                    if (gt < top) top = gt;
+                    if (gb > bot) bot = gb;
+                }
+            } else {
+                w += 8 * scale;
+                top = 0;
+                bot = 7 * scale;
+            }
+        }
+    }
+    if (top > bot) {
+        top = 0;
+        bot = f ? (int)f->baseline : (7 * scale);
+    }
+    if (out_w) *out_w = w;
+    if (out_top) *out_top = top;
+    if (out_bot) *out_bot = bot;
 }
 
 int ui_fb_measure_text(const char *utf8_str, int scale)
@@ -332,6 +378,53 @@ void ui_fb_draw_text(int x, int y, const char *utf8_str, uint16_t fg, int scale,
             cx += step;
         }
         count++;
+    }
+}
+
+void ui_fb_draw_text_centered(int x, int y, int w, int h, const char *utf8_str, uint16_t fg, int scale)
+{
+    if (!s_draw || !utf8_str || !utf8_str[0] || scale < 1) return;
+    int tw = 0, top = 0, bot = 0;
+    measure_text_visual(utf8_str, scale, &tw, &top, &bot);
+    int tx = x + (w - tw) / 2;
+    int ty = y + (h - (bot - top)) / 2 - top;
+    ui_fb_draw_text(tx, ty, utf8_str, fg, scale, 0);
+}
+
+void ui_fb_draw_button(int x, int y, int w, int h, int r, uint16_t bg, uint16_t border,
+                       ui_icon_id_t icon, uint16_t icon_col,
+                       const char *label, uint16_t txt_col, int scale)
+{
+    ui_fb_fill_round_rect(x, y, w, h, r, bg);
+    // Subtle 1px Apple-style top inner highlight for crisp button depth
+    if (w > 2 * r + 4 && h >= 28) {
+        for (int px = x + r; px < x + w - r; px++) {
+            blend_px(px, y + 1, ui_rgb565(255, 255, 255), 2);
+        }
+    }
+    ui_fb_draw_round_rect(x, y, w, h, r, border);
+
+    bool has_icon = (icon >= 0 && icon < ICON_COUNT);
+    bool has_text = (label && label[0]);
+
+    if (has_icon && !has_text) {
+        ui_fb_draw_icon16(x + (w - 16) / 2, y + (h - 16) / 2, icon, icon_col);
+        return;
+    }
+    if (!has_icon && has_text) {
+        ui_fb_draw_text_centered(x, y, w, h, label, txt_col, scale);
+        return;
+    }
+    if (has_icon && has_text) {
+        int tw = 0, top = 0, bot = 0;
+        measure_text_visual(label, scale, &tw, &top, &bot);
+        const int gap = 7;
+        int total_w = 16 + gap + tw;
+        int sx = x + (w - total_w) / 2;
+        int iy = y + (h - 16) / 2;
+        int ty = y + (h - (bot - top)) / 2 - top;
+        ui_fb_draw_icon16(sx, iy, icon, icon_col);
+        ui_fb_draw_text(sx + 16 + gap, ty, label, txt_col, scale, 0);
     }
 }
 

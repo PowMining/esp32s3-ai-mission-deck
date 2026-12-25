@@ -56,5 +56,9 @@ void ui_fb_fill_circle(int cx, int cy, int r, uint16_t color);
 void ui_fb_draw_line(int x0, int y0, int x1, int y1, uint16_t color);
 void ui_fb_draw_icon16(int x, int y, ui_icon_id_t icon, uint16_t fg);
 void ui_fb_draw_text(int x, int y, const char *utf8_str, uint16_t fg, int scale, int max_chars);
+void ui_fb_draw_text_centered(int x, int y, int w, int h, const char *utf8_str, uint16_t fg, int scale);
+void ui_fb_draw_button(int x, int y, int w, int h, int r, uint16_t bg, uint16_t border,
+                       ui_icon_id_t icon, uint16_t icon_col,
+                       const char *label, uint16_t txt_col, int scale);
 void ui_fb_draw_text_wrap(int x, int y, int max_w, int max_lines, const char *utf8_str, uint16_t fg, int scale);
 void ui_fb_commit_prev(void);
