@@ -224,12 +224,18 @@ async function autoDetachUsbip() {
   usbipAttachedBusId = '';
 }
 
-async function autoAttachUsbip() {
+async function autoAttachUsbip(attempt = 1) {
   if (CFG.usbipAutoAttach === false) return;
   if (!usbipWsSock || usbipWsSock.destroyed) return;
-  const raw = await runCmd('usbip', ['list', '-r', '127.0.0.1'], 4000);
+  const raw = await runCmd('usbip', ['list', '-r', '127.0.0.1'], 5000);
   const m = raw.match(/^\s*(\d+-\d+(?:\.\d+)?)\s*:/m);
   if (!m) {
+    if (attempt < 3) {
+      usbipAutoAttachTimer = setTimeout(() => {
+        autoAttachUsbip(attempt + 1).catch(() => {});
+      }, 2000);
+      return;
+    }
     console.log('[USB/IP-AUTO] No exported USB busid yet on 127.0.0.1:3240');
     return;
   }
@@ -248,8 +254,8 @@ async function autoAttachUsbip() {
 function scheduleUsbipAutoAttach() {
   if (usbipAutoAttachTimer) clearTimeout(usbipAutoAttachTimer);
   usbipAutoAttachTimer = setTimeout(() => {
-    autoAttachUsbip().catch(() => {});
-  }, 800);
+    autoAttachUsbip(1).catch(() => {});
+  }, 1500);
 }
 
 function startLocalUsbipProxy() {
