@@ -726,7 +726,7 @@ static void draw_tab_settings(const wifi_portal_status_t *wifi, const deck_confi
     }
     ui_fb_draw_text(28, 240, line, batt.low_warning ? COL_RED : COL_MUTED, 1, 56);
 
-    static const char *FONT_NAMES[4] = {"Montserrat", "Inter (Apple SF)", "JetBrains Mono", "Classic Pixel"};
+    static const char *FONT_NAMES[4] = {"Tahoma Crisp (1-bit)", "Monaco Pixel (Apple)", "Geneva Pixel (Mac)", "Classic Pixel (8x8)"};
     const char *fname = FONT_NAMES[cfg->ui_font <= 3 ? cfg->ui_font : 0];
     ui_fb_fill_round_rect(28, 258, 412, 28, 8, s_font_menu_open ? COL_BLUE_DK : COL_SURFACE2);
     ui_fb_draw_round_rect(28, 258, 412, 28, 8, s_font_menu_open ? COL_BLUE : COL_BORDER);

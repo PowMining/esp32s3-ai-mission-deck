@@ -68,7 +68,7 @@ svg{width:15px;height:15px;flex-shrink:0}
     <span class="dot" id="dStatus"></span>
     <span id="pHost">Mission Deck</span>
     <span class="pill" id="pMode">PREVIEW</span>
-    <span class="pill" id="pVer" style="color:var(--blue)">v3.5.1</span>
+    <span class="pill" id="pVer" style="color:var(--blue)">v3.6.0</span>
   </div>
   <div class="seg">
     <button class="on" id="tabDash" onclick="setTab('dash')">
@@ -174,11 +174,11 @@ svg{width:15px;height:15px;flex-shrink:0}
             <input id="cfgBright" type="range" min="10" max="100" step="10" value="100" oninput="document.getElementById('bVal').textContent=this.value+'%'">
           </div>
           <div class="field">
-            <label>Display Font (Anti-Aliased HD)</label>
+            <label>Display Font (1-bit Pixel-Sharp)</label>
             <select id="cfgFont">
-              <option value="0">Montserrat (Geometric)</option>
-              <option value="1">Inter (Apple SF Style)</option>
-              <option value="2">JetBrains Mono (Tech)</option>
+              <option value="0">Tahoma Crisp (1-bit Sharp UI)</option>
+              <option value="1">Monaco Pixel (Apple Mono)</option>
+              <option value="2">Geneva Pixel (Classic Mac)</option>
               <option value="3">Classic Pixel (8x8)</option>
             </select>
           </div>
