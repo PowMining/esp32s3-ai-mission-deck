@@ -152,6 +152,10 @@ static void ui_display_task(void *arg)
         if (ms.display_connected) {
             no_mimo_ticks = 0;
             ble_set_auto_mode(BLE_MODE_HID_HOST);
+            // Every ~12s, automatically scan 6s to reconnect bonded BLE Keyboard/Mouse if asleep/woken up
+            if ((tick % 80) == 15) {
+                ble_hid_reconnect_tick();
+            }
         } else {
             if (no_mimo_ticks < 30) no_mimo_ticks++;
             if (no_mimo_ticks >= 27) {

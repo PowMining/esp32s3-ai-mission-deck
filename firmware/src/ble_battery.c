@@ -469,16 +469,27 @@ static int central_gap_cb(struct ble_gap_event *event, void *arg)
 
         bool match = false;
         char pname[24] = {0};
+
+        // 1. Direct MAC address match FIRST (works even on ADV_DIRECT_IND with 0-byte payload!)
+        if (!s_hid_pair_any && s_hid_has_bonded &&
+            memcmp(event->disc.addr.val, s_bonded_addr.val, 6) == 0) {
+            match = true;
+        }
+
         struct ble_hs_adv_fields f;
-        if (ble_hs_adv_parse_fields(&f, event->disc.data, event->disc.length_data) == 0) {
+        if (event->disc.length_data > 0 &&
+            ble_hs_adv_parse_fields(&f, event->disc.data, event->disc.length_data) == 0) {
             if (f.name && f.name_len > 0) {
                 int nl = f.name_len < 23 ? f.name_len : 23;
                 memcpy(pname, f.name, nl);
                 pname[nl] = '\0';
             }
-            if (!s_hid_pair_any && s_hid_has_bonded) {
-                if (memcmp(event->disc.addr.val, s_bonded_addr.val, 6) == 0) match = true;
-            } else if (s_hid_pair_any) {
+            // 2. Fallback name match for custom BLE keyboards using rotating RPA addresses
+            if (!match && !s_hid_pair_any && s_hid_has_bonded &&
+                pname[0] && s_bonded_name[0] && strcmp(pname, s_bonded_name) == 0) {
+                match = true;
+            }
+            if (!match && s_hid_pair_any) {
                 for (int i = 0; i < f.num_uuids16; i++) {
                     if (ble_uuid_u16(&f.uuids16[i].u) == UUID_SVC_HID) { match = true; break; }
                 }
@@ -577,7 +588,11 @@ static int central_gap_cb(struct ble_gap_event *event, void *arg)
         s_hid_conn = BLE_HS_CONN_HANDLE_NONE;
         s_hid_sub_count = 0;
         memset(s_prev_keys, 0, sizeof(s_prev_keys));
-        wifi_portal_set_ble_coex(false);
+        if (s_mode == BLE_MODE_HID_HOST && s_hid_has_bonded) {
+            start_hid_scan(false);
+        } else {
+            wifi_portal_set_ble_coex(false);
+        }
         return 0;
 
     default:
@@ -601,16 +616,23 @@ static void start_hid_scan(bool pair_any)
         .window = BLE_GAP_SCAN_WIN_MS(30),
         .filter_policy = BLE_HCI_SCAN_FILT_NO_WL,
         .limited = 0,
-        .passive = pair_any ? 0 : 1,
+        .passive = 0, // Active scan receives scan-response names for RPA keyboards too!
         .filter_duplicates = 1,
     };
-    int rc = ble_gap_disc(s_own_addr_type, pair_any ? 20000 : 12000, &dp, central_gap_cb, NULL);
+    int rc = ble_gap_disc(s_own_addr_type, pair_any ? 20000 : 6000, &dp, central_gap_cb, NULL);
     if (rc != 0) {
         s_hid_scanning = false;
         ESP_LOGW(TAG, "ble_gap_disc rc=%d", rc);
     } else {
-        ESP_LOGI(TAG, "BLE HID scan started (%s)", pair_any ? "PAIR ANY 20s" : "RECONNECT BONDED 12s");
+        ESP_LOGI(TAG, "BLE HID scan started (%s)", pair_any ? "PAIR ANY 20s" : "RECONNECT BONDED 6s");
     }
+}
+
+void ble_hid_reconnect_tick(void)
+{
+    if (!s_hs_synced || s_mode != BLE_MODE_HID_HOST) return;
+    if (!s_hid_has_bonded || s_hid_conn != BLE_HS_CONN_HANDLE_NONE || s_hid_scanning) return;
+    start_hid_scan(false);
 }
 
 // ---------------------------------------------------------------------------

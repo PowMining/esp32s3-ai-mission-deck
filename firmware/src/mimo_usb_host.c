@@ -121,6 +121,7 @@ static usb_transfer_t *s_dl_ctrl_xfer = NULL;
 static volatile bool s_dl_need_init = false;
 static volatile bool s_dl_ready = false;
 static volatile bool s_dl_blanked = false;
+static int s_dl_init_retries = 0;
 static uint8_t s_last_bright = 100;
 static uint32_t s_frames_sent = 0;
 
@@ -566,6 +567,7 @@ static void inspect_and_attach_device(uint8_t dev_addr)
             if (!s_dl_bulk_xfer) usb_host_transfer_alloc(DL_BULK_BUF_SZ, 0, &s_dl_bulk_xfer);
             if (!s_dl_ctrl_xfer) usb_host_transfer_alloc(64, 0, &s_dl_ctrl_xfer);
             // Defer blocking control/bulk init to mimo_init_task so usb_cli never deadlocks!
+            s_dl_init_retries = 0;
             s_dl_need_init = true;
             return;
         }
@@ -715,8 +717,20 @@ static void mimo_init_task(void *arg)
     for (;;) {
         if (s_dl_need_init && s_dl_dev) {
             s_dl_need_init = false;
+            // Give 2-level USB Hub + DisplayLink power/enumeration time to settle
+            vTaskDelay(pdMS_TO_TICKS(s_dl_init_retries == 0 ? 180 : 450));
             xSemaphoreTake(s_tx_lock, portMAX_DELAY);
-            dl_init_device();
+            if (s_dl_dev) {
+                if (s_dl_init_retries > 0 && s_dl_ep_out) {
+                    usb_host_endpoint_clear(s_dl_dev, s_dl_ep_out);
+                }
+                esp_err_t derr = dl_init_device();
+                if (derr != ESP_OK && s_dl_init_retries < 5) {
+                    s_dl_init_retries++;
+                    s_dl_need_init = true;
+                    ESP_LOGW(TAG, "DisplayLink init retry %d/5 (2-tier Hub settle)...", s_dl_init_retries);
+                }
+            }
             xSemaphoreGive(s_tx_lock);
         }
         if (s_tch_need_init && s_tch_dev) {

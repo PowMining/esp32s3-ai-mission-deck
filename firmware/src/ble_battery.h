@@ -59,6 +59,7 @@ typedef struct {
 esp_err_t ble_battery_start(void);
 void ble_battery_set_enabled(bool enable); // Legacy wrapper -> PERIPH_BATT or OFF
 void ble_set_auto_mode(ble_auto_mode_t mode);
+void ble_hid_reconnect_tick(void);         // Periodic auto-reconnect to bonded KB/Mouse
 void ble_hid_start_pair_scan(void);        // Trigger 20s active BLE HID Keyboard/Mouse pairing
 void ble_hid_forget_and_pair(void);        // Disconnect + clear bonded KB/Mouse + start fresh scan
 bool ble_hid_pop_event(ble_hid_event_t *out);
