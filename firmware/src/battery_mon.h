@@ -7,9 +7,9 @@
 
 // Hardware pin for 3S1P 18650 voltage divider:
 // 100k Ohm (+12V 3S pack) -> GPIO 2 (ADC1_CH1) -> 10k Ohm (GND)
-// Theoretical ratio = (100 + 10) / 10 = 11.0000 (max ~1.15V at 12.6V)
+// Theoretical ratio = (100 + 10) / 10 = 11.0000; calibrated against multimeter (12.40V / 12.09V) = 11.2820
 #define BATT_ADC_GPIO          2
-#define BATT_DEFAULT_SCALE     11.0000f
+#define BATT_DEFAULT_SCALE     11.2820f
 
 typedef struct {
     bool present;        // true when valid 3S pack voltage (5.5V..14.8V) is detected

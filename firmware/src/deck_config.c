@@ -39,7 +39,7 @@ static void set_defaults(deck_config_t *c)
     c->touch_flip_y = false;
     c->touch_swap_xy = false;
     memcpy(c->touch_cal, MIMO_DEFAULT_CAL, sizeof(c->touch_cal));
-    c->batt_scale = 11.0000f; // 100k + 10k divider on GPIO 2 (3S1P 18650)
+    c->batt_scale = 11.2820f; // Calibrated 100k + 10k divider on GPIO 2 (12.40V / 12.09V * 11.0)
     c->ble_enabled = false;   // Default OFF: 100% display priority, 1-tap toggle in Settings
     c->sleep_min = 10;        // Default 10 min auto-sleep to save 3S battery
     c->usbip_force = false;   // Default UART console on Mimo + TCP :2323 (non-UART auto USB/IP)
@@ -89,8 +89,9 @@ void deck_config_init(void)
         size_t bs_sz = sizeof(s_cfg.batt_scale);
         if (nvs_get_blob(h, "batt_sc2", &s_cfg.batt_scale, &bs_sz) != ESP_OK ||
             bs_sz != sizeof(s_cfg.batt_scale) ||
-            s_cfg.batt_scale < 1.0f || s_cfg.batt_scale > 25.0f) {
-            s_cfg.batt_scale = 11.0000f;
+            s_cfg.batt_scale < 1.0f || s_cfg.batt_scale > 25.0f ||
+            (s_cfg.batt_scale >= 10.99f && s_cfg.batt_scale <= 11.01f)) {
+            s_cfg.batt_scale = 11.2820f;
         }
 
         size_t l = sizeof(s_cfg.lan_url);
