@@ -129,10 +129,6 @@ static esp_err_t h_state(httpd_req_t *req)
     if (!snap) return httpd_resp_send_500(req);
     mission_state_get_snapshot(snap);
     bool is_preview = false;
-    if (!snap->connected && cfg.demo_fallback) {
-        mission_state_build_preview(snap, cfg.server_label);
-        is_preview = true;
-    }
 
     cJSON *root = snapshot_to_cjson(snap, is_preview);
     free(snap);
@@ -294,18 +290,6 @@ static esp_err_t h_config_post(httpd_req_t *req)
 
 static esp_err_t h_demo_alert(httpd_req_t *req)
 {
-    char *body = read_body(req, 256);
-    bool en = true;
-    if (body) {
-        cJSON *j = cJSON_Parse(body);
-        free(body);
-        if (j) {
-            cJSON *it = cJSON_GetObjectItem(j, "enable");
-            if (cJSON_IsBool(it)) en = cJSON_IsTrue(it);
-            cJSON_Delete(j);
-        }
-    }
-    mission_state_trigger_demo_alert(en);
     return send_json(req, "{\"ok\":true}");
 }
 

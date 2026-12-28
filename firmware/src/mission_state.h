@@ -107,9 +107,6 @@ typedef struct {
 
 void mission_state_init(void);
 void mission_state_get_snapshot(mission_snapshot_t *out);
-void mission_state_build_preview(mission_snapshot_t *out, const char *server_label);
-void mission_state_trigger_demo_alert(bool enable);
-bool mission_state_has_demo_alert(void);
 uint32_t mission_state_get_version(void);
 bool mission_state_apply_telemetry_json(const char *json_str, char *err_buf, size_t err_len);
 void mission_state_push_log(const char *line);

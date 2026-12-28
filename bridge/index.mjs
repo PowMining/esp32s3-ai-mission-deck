@@ -289,7 +289,7 @@ function startLocalUsbipProxy() {
     if (usbipWsSock && !usbipWsSock.destroyed) {
       wsSendFrame(usbipWsSock, 0x09, Buffer.from('ping'));
     }
-  }, 20000);
+  }, 10000);
 }
 
 function saveConfigDisk() {

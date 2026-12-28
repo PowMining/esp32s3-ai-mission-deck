@@ -17,7 +17,6 @@ static mission_action_t s_actions[MISSION_ACTION_Q_LEN];
 static int s_action_head = 0;
 static int s_action_count = 0;
 static uint32_t s_action_seq = 0;
-static volatile bool s_demo_alert = false;
 
 #define DISMISSED_CACHE_LEN  8
 #define DISMISSED_TTL_MS     20000
@@ -125,116 +124,8 @@ void mission_state_init(void)
     str_copy(s_state.date_str, sizeof(s_state.date_str), "Waiting for Server...");
     str_copy(s_state.uptime_str, sizeof(s_state.uptime_str), "0m");
     s_state.state_version = 1;
-    push_log_locked("[DECK] Zorin AI Mission Deck v3.3.2 initialized");
-    push_log_locked("[DECK] Preview Mode active until server connects");
-}
-
-void mission_state_trigger_demo_alert(bool enable)
-{
-    if (!s_lock) return;
-    xSemaphoreTake(s_lock, portMAX_DELAY);
-    s_demo_alert = enable;
-    s_state.state_version++;
-    push_log_locked(enable ? "[DEMO] Triggered sample Approval Alert"
-                           : "[DEMO] Cleared sample Approval Alert");
-    xSemaphoreGive(s_lock);
-}
-
-bool mission_state_has_demo_alert(void)
-{
-    return s_demo_alert;
-}
-
-void mission_state_build_preview(mission_snapshot_t *out, const char *server_label)
-{
-    memset(out, 0, sizeof(*out));
-    out->connected = false;
-    str_copy(out->hostname, sizeof(out->hostname),
-             (server_label && server_label[0]) ? server_label : "Zorin Server");
-
-    int64_t sec = esp_timer_get_time() / 1000000;
-    int mm = (int)((sec / 60) % 60);
-    int hh = (int)((9 + (sec / 3600)) % 24);
-    snprintf(out->clock_str, sizeof(out->clock_str), "%02d:%02d", hh, mm);
-    str_copy(out->date_str, sizeof(out->date_str), "PREVIEW MODE");
-    snprintf(out->uptime_str, sizeof(out->uptime_str), "Up %dm", (int)(sec / 60));
-
-    // Gentle animated CPU wave so display looks alive during offline test
-    int wave = (int)((sec * 7) % 24);
-    out->cpu_pct = 26.0f + (wave < 12 ? wave : (24 - wave));
-    out->cpu_temp_c = 48.0f + (out->cpu_pct * 0.18f);
-    out->load_1m = 0.68f;
-    out->cpu_hist_count = 24;
-    for (int i = 0; i < 24; i++) {
-        int v = 20 + ((i * 11 + (int)sec * 3) % 38);
-        out->cpu_hist[i] = (uint8_t)v;
-    }
-
-    out->ram_used_gb = 6.4f;
-    out->ram_total_gb = 16.0f;
-    out->ram_pct = 40.0f;
-    out->disk_used_gb = 112.0f;
-    out->disk_total_gb = 256.0f;
-    out->disk_pct = 44.0f;
-    out->net_rx_kbps = 148.0f;
-    out->net_tx_kbps = 36.0f;
-
-    out->service_count = 6;
-    const char *snames[6] = {"ollama", "opencode", "antigravity", "docker", "ssh", "tailscaled"};
-    const bool sact[6]    = {true, true, true, true, true, false};
-    for (int i = 0; i < 6; i++) {
-        str_copy(out->services[i].name, sizeof(out->services[i].name), snames[i]);
-        str_copy(out->services[i].status, sizeof(out->services[i].status), sact[i] ? "ACTIVE" : "STANDBY");
-        out->services[i].active = sact[i];
-    }
-
-    out->schedule_count = 3;
-    str_copy(out->schedules[0].time_str, sizeof(out->schedules[0].time_str), "09:30");
-    str_copy(out->schedules[0].title, sizeof(out->schedules[0].title), "Git Sync esp32-lab-private");
-    str_copy(out->schedules[0].tag, sizeof(out->schedules[0].tag), "CRON");
-    out->schedules[0].enabled = true;
-    str_copy(out->schedules[1].time_str, sizeof(out->schedules[1].time_str), "14:00");
-    str_copy(out->schedules[1].title, sizeof(out->schedules[1].title), "ESP32-S3 Firmware Build");
-    str_copy(out->schedules[1].tag, sizeof(out->schedules[1].tag), "LAB");
-    out->schedules[1].highlight = true;
-    out->schedules[1].enabled = true;
-    str_copy(out->schedules[2].time_str, sizeof(out->schedules[2].time_str), "22:00");
-    str_copy(out->schedules[2].title, sizeof(out->schedules[2].title), "Nightly Zorin Snapshot");
-    str_copy(out->schedules[2].tag, sizeof(out->schedules[2].tag), "AUTO");
-    out->schedules[2].enabled = true;
-
-    out->agent_count = 3;
-    str_copy(out->agents[0].id, sizeof(out->agents[0].id), "preview-oc-1");
-    str_copy(out->agents[0].source, sizeof(out->agents[0].source), "OPENCODE");
-    str_copy(out->agents[0].title, sizeof(out->agents[0].title), "Qwen Firmware Builder");
-    str_copy(out->agents[0].model, sizeof(out->agents[0].model), "Qwen-2.5-Coder");
-    out->agents[0].state = s_demo_alert ? AGENT_WAITING_APPROVAL : AGENT_BUILDING;
-    str_copy(out->agents[0].focus, sizeof(out->agents[0].focus), "Compiling ESP32-S3 N16R8 target...");
-    if (s_demo_alert) {
-        str_copy(out->agents[0].prompt_title, sizeof(out->agents[0].prompt_title), "Command Approval Required");
-        str_copy(out->agents[0].prompt_detail, sizeof(out->agents[0].prompt_detail),
-                 "pio run -e esp32s3 && git push origin main");
-        str_copy(out->agents[0].approval_id, sizeof(out->agents[0].approval_id), "preview-apr-1");
-    }
-
-    str_copy(out->agents[1].id, sizeof(out->agents[1].id), "preview-agy-1");
-    str_copy(out->agents[1].source, sizeof(out->agents[1].source), "ANTIGRAVITY");
-    str_copy(out->agents[1].title, sizeof(out->agents[1].title), "Zorin Mission Control");
-    str_copy(out->agents[1].model, sizeof(out->agents[1].model), "Gemini-4");
-    out->agents[1].state = AGENT_THINKING;
-    str_copy(out->agents[1].focus, sizeof(out->agents[1].focus), "Analyzing systemd services & relay...");
-
-    str_copy(out->agents[2].id, sizeof(out->agents[2].id), "preview-oc-2");
-    str_copy(out->agents[2].source, sizeof(out->agents[2].source), "OPENCODE");
-    str_copy(out->agents[2].title, sizeof(out->agents[2].title), "Nightly Log Audit");
-    str_copy(out->agents[2].model, sizeof(out->agents[2].model), "Qwen-Local");
-    out->agents[2].state = AGENT_DONE;
-    str_copy(out->agents[2].focus, sizeof(out->agents[2].focus), "Completed 12 checks with 0 warnings");
-
-    out->log_count = 3;
-    str_copy(out->logs[0], MISSION_LOG_LINE_LEN, "[PREVIEW] Offline display preview active");
-    str_copy(out->logs[1], MISSION_LOG_LINE_LEN, "[PREVIEW] Configure Cloudflare Relay or LAN in Settings");
-    str_copy(out->logs[2], MISSION_LOG_LINE_LEN, "[PREVIEW] Tap 'Test Alert' in Settings to test Approval UI");
+    push_log_locked("[DECK] Zorin AI Mission Deck v3.4.0 initialized");
+    push_log_locked("[DECK] Waiting for Zorin Bridge telemetry...");
 }
 
 void mission_state_push_log(const char *line)
@@ -470,11 +361,6 @@ uint32_t mission_state_enqueue_action(const char *agent_id,
     // Record approval_id in 20s dismissed cache so next telemetry poll never re-triggers popup
     if (action && (strcmp(action, "approve") == 0 || strcmp(action, "reject") == 0 || strcmp(action, "stop") == 0)) {
         record_dismissed_locked(approval_id, agent_id, action);
-    }
-
-    // Clear local demo alert if user acted on it
-    if (agent_id && strncmp(agent_id, "preview-", 8) == 0) {
-        s_demo_alert = false;
     }
 
     // Optimistically toggle schedule item locally so UI responds immediately

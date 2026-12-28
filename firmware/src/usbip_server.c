@@ -621,7 +621,7 @@ static void usbip_remote_task(void *arg)
 
         esp_tls_cfg_t tcfg = {
             .crt_bundle_attach = esp_crt_bundle_attach,
-            .timeout_ms = 8000,
+            .timeout_ms = 30000,
         };
         esp_tls_t *tls = esp_tls_init();
         if (!tls || esp_tls_conn_new_sync(host, (int)strlen(host), 443, &tcfg, tls) != 1) {

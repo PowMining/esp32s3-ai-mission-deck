@@ -76,15 +76,8 @@ static const ai_agent_info_t *find_waiting_agent(const mission_snapshot_t *snap)
 
 static void get_effective_snapshot(mission_snapshot_t *snap, bool *is_preview)
 {
-    deck_config_t cfg;
-    deck_config_get(&cfg);
     mission_state_get_snapshot(snap);
-    if (!snap->connected && cfg.demo_fallback) {
-        mission_state_build_preview(snap, cfg.server_label);
-        if (is_preview) *is_preview = true;
-    } else {
-        if (is_preview) *is_preview = false;
-    }
+    if (is_preview) *is_preview = false;
 }
 
 void ui_cockpit_init(void)
@@ -712,9 +705,10 @@ static void draw_tab_settings(const wifi_portal_status_t *wifi, const deck_confi
     ble_hid_status_t hs = {0};
     ble_hid_get_status(&hs);
 
-    const char *ble_lbl = hs.hid_connected ? hs.hid_peer_name
+    const char *ble_lbl = !cfg->ble_enabled ? "OFF (Quiet)"
+                        : (hs.hid_connected ? hs.hid_peer_name
                         : (hs.hid_scanning ? "Scanning HID..."
-                        : (hs.hid_has_bonded ? "HID Standby" : "Auto (No KB)"));
+                        : (hs.hid_has_bonded ? "Standby" : "No KB Paired")));
     if (batt.present) {
         if (batt.esp_temp_valid) {
             snprintf(line, sizeof(line), "3S: %.2fV (%u%%)  ESP32: %.1fC  KB: %s",
@@ -791,13 +785,13 @@ static void draw_tab_settings(const wifi_portal_status_t *wifi, const deck_confi
                       cfg->cloud_mode ? "Mode: Cloud Relay" : "Mode: Local LAN",
                       COL_TEXT, 1);
 
-    // Row 2 (y=220, h=50): 2 side-by-side buttons: [Demo] + [Web Server ON/OFF]
+    // Row 2 (y=220, h=50): 2 side-by-side buttons: [BLE KB ON/OFF] + [Web Server ON/OFF]
     ui_fb_draw_button(486, 220, 136, 50, 12,
-                      cfg->demo_fallback ? COL_GREEN_DK : COL_SURFACE2,
-                      cfg->demo_fallback ? COL_GREEN : COL_BORDER,
-                      ICON_COUNT, COL_GREEN,
-                      cfg->demo_fallback ? "Demo: ON" : "Demo: OFF",
-                      cfg->demo_fallback ? COL_GREEN : COL_MUTED, 1);
+                      cfg->ble_enabled ? COL_BLUE_DK : COL_SURFACE2,
+                      cfg->ble_enabled ? COL_BLUE : COL_BORDER,
+                      ICON_COUNT, COL_BLUE,
+                      cfg->ble_enabled ? "BLE KB: ON" : "BLE KB: OFF",
+                      cfg->ble_enabled ? COL_BLUE : COL_MUTED, 1);
 
     bool web_on = web_server_is_running();
     ui_fb_draw_button(632, 220, 136, 50, 12,
@@ -1197,8 +1191,15 @@ void ui_cockpit_handle_touch(int x, int y)
             return;
         }
         if (hit(x, y, 486, 220, 136, 50)) {
-            cfg.demo_fallback = !cfg.demo_fallback;
+            cfg.ble_enabled = !cfg.ble_enabled;
             deck_config_save(&cfg);
+            if (!cfg.ble_enabled) {
+                ble_set_auto_mode(BLE_MODE_OFF);
+                show_boot_toast("BLE Keyboard: OFF (No Scanning)", 2000);
+            } else {
+                ble_set_auto_mode(BLE_MODE_HID_HOST);
+                show_boot_toast("BLE Keyboard: ON", 2000);
+            }
             return;
         }
         if (hit(x, y, 632, 220, 136, 50)) {
@@ -1212,6 +1213,10 @@ void ui_cockpit_handle_touch(int x, int y)
             return;
         }
         if (hit(x, y, 486, 280, 136, 50)) {
+            if (!cfg.ble_enabled) {
+                cfg.ble_enabled = true;
+                deck_config_save(&cfg);
+            }
             ble_hid_status_t hs = {0};
             ble_hid_get_status(&hs);
             if (hs.hid_connected || hs.hid_has_bonded) {

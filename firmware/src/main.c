@@ -20,9 +20,10 @@
 
 static const char *TAG = "main";
 static volatile TaskHandle_t s_ui_task_hdl = NULL;
-static volatile bool s_boot_dirty = false;
+static volatile int s_pending_boot_ev = 0;
 
 // Onboard BOOT button (GPIO 0, active LOW):
+// Runs on Core 0 with zero NVS/HTTP calls (only posts atomic event to 8KB ui_display_task!).
 // - Short click (<1.8s): switch tab (or wake screen)
 // - Hold 1.8s (fires immediately!): toggle Mode (UART+IP <-> USB/IP)
 // - Hold 5.5s (fires immediately!): revert 2s toggle & force Web: ON for OTA / Settings
@@ -54,20 +55,17 @@ static void boot_btn_task(void *arg)
             down_ms = now;
         } else if (low && pressed && !fired_2s && (now - down_ms) >= 1800) {
             fired_2s = true;
-            ui_cockpit_handle_boot_btn(2); // Fires immediately at 1.8s -> Toggle Mode!
-            s_boot_dirty = true;
+            s_pending_boot_ev = 2; // Fires immediately at 1.8s -> Toggle Mode!
             if (s_ui_task_hdl) xTaskNotifyGive((TaskHandle_t)s_ui_task_hdl);
         } else if (low && pressed && !fired_6s && (now - down_ms) >= 5500) {
             fired_6s = true;
-            ui_cockpit_handle_boot_btn(3); // Fires immediately at 5.5s -> Web: ON!
-            s_boot_dirty = true;
+            s_pending_boot_ev = 3; // Fires immediately at 5.5s -> Web: ON!
             if (s_ui_task_hdl) xTaskNotifyGive((TaskHandle_t)s_ui_task_hdl);
         } else if (!low && pressed) {
             int64_t held = now - down_ms;
             pressed = false;
             if (!fired_2s && !fired_6s && held >= 40) {
-                ui_cockpit_handle_boot_btn(1); // Short click -> Switch Tab / Wake
-                s_boot_dirty = true;
+                s_pending_boot_ev = 1; // Short click -> Switch Tab / Wake
                 if (s_ui_task_hdl) xTaskNotifyGive((TaskHandle_t)s_ui_task_hdl);
             }
         }
@@ -93,6 +91,12 @@ static void ui_display_task(void *arg)
 
     for (;;) {
         bool touched = false;
+        int bev = s_pending_boot_ev;
+        if (bev != 0) {
+            s_pending_boot_ev = 0;
+            ui_cockpit_handle_boot_btn(bev);
+            touched = true;
+        }
         int tx = 0, ty = 0;
         while (mimo_usb_pop_touch(&tx, &ty)) {
             ui_cockpit_handle_touch(tx, ty);
@@ -146,15 +150,21 @@ static void ui_display_task(void *arg)
             was_hub_extra = false;
         }
 
-        // Automatic Dual-Role BLE Switcher (saves RAM & zero coex conflict):
-        // - Display CONNECTED -> BLE HID Host (Keyboard/Mouse input; Battery advertising OFF)
-        // - Display DISCONNECTED (>4s, headless) -> BLE Peripheral Battery (0x180F phone widget ON)
+        // Automatic Dual-Role BLE Switcher (saves RAM & zero unnecessary BLE scanning):
+        // - Display CONNECTED + BLE KB: ON  -> BLE HID Host (Keyboard/Mouse input)
+        // - Display CONNECTED + BLE KB: OFF -> BLE OFF (0% scanning, 100% Wi-Fi/Display priority!)
+        // - Display DISCONNECTED (>4s, headless) -> BLE Peripheral Battery (0x180F phone widget)
         if (ms.display_connected) {
             no_mimo_ticks = 0;
-            ble_set_auto_mode(BLE_MODE_HID_HOST);
-            // Every ~12s, automatically scan 6s to reconnect bonded BLE Keyboard/Mouse if asleep/woken up
-            if ((tick % 80) == 15) {
-                ble_hid_reconnect_tick();
+            deck_config_t bcfg;
+            deck_config_get(&bcfg);
+            if (bcfg.ble_enabled) {
+                ble_set_auto_mode(BLE_MODE_HID_HOST);
+                if ((tick % 80) == 15) {
+                    ble_hid_reconnect_tick();
+                }
+            } else {
+                ble_set_auto_mode(BLE_MODE_OFF);
             }
         } else {
             if (no_mimo_ticks < 30) no_mimo_ticks++;
@@ -166,11 +176,9 @@ static void ui_display_task(void *arg)
         bool dim_before = ui_cockpit_is_dimmed();
         bool just_woke = was_dimmed && !dim_before;
 
-        bool boot_act = s_boot_dirty;
-        s_boot_dirty = false;
         uint32_t ver = mission_state_get_version();
         uint32_t uver = usb_uart_get_log_version();
-        if (touched || boot_act || ver != last_ver || uver != last_uart_ver || just_plugged || just_woke || (tick % 8 == 0)) {
+        if (touched || ver != last_ver || uver != last_uart_ver || just_plugged || just_woke || (tick % 8 == 0)) {
             last_ver = ver;
             last_uart_ver = uver;
             ui_cockpit_render();
@@ -220,7 +228,7 @@ void app_main(void)
     }
 
     xTaskCreatePinnedToCore(ui_display_task, "ui_disp", 8192, NULL, 4, NULL, 1);
-    xTaskCreatePinnedToCore(boot_btn_task, "boot_btn", 2048, NULL, 5, NULL, 0);
+    xTaskCreatePinnedToCore(boot_btn_task, "boot_btn", 3072, NULL, 5, NULL, 0);
 
     ESP_LOGI(TAG, "Ready! Open http://zorin-deck.local/ or http://192.168.4.1/");
 }
