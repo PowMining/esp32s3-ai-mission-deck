@@ -24,6 +24,8 @@ static bool s_dimmed = false;
 static bool s_font_menu_open = false;
 static bool s_web_forced = false;
 static bool s_uart_fullscreen = false;
+static volatile bool s_force_full_redraw = false;
+static bool s_mode_toggled_before_6s = false;
 static int s_selected_svc = -1;
 static int64_t s_last_activity_ms = 0;
 static char s_boot_toast[64] = {0};
@@ -107,6 +109,13 @@ bool ui_cockpit_is_uart_fullscreen(void)
     return s_uart_fullscreen;
 }
 
+bool ui_cockpit_consume_full_redraw(void)
+{
+    bool v = s_force_full_redraw;
+    s_force_full_redraw = false;
+    return v;
+}
+
 static void show_boot_toast(const char *msg, int dur_ms)
 {
     snprintf(s_boot_toast, sizeof(s_boot_toast), "%s", msg ? msg : "");
@@ -123,9 +132,11 @@ void ui_cockpit_set_hub_uart_fullscreen(bool enable)
         s_font_menu_open = false;
         s_dimmed = false;
         mimo_usb_set_blank(false);
+        s_force_full_redraw = true;
         show_boot_toast("HUB MODE: Full-Screen UART (BOOT: Click/2s/6s)", 4000);
         ESP_LOGI(TAG, "Entered Full-Screen Hub UART mode (Bottom Dock hidden)");
     } else {
+        s_force_full_redraw = true;
         ESP_LOGI(TAG, "Exited Full-Screen Hub UART mode (Normal UI restored)");
     }
 }
@@ -136,11 +147,12 @@ void ui_cockpit_handle_boot_btn(int event_type)
     if (s_dimmed) {
         s_dimmed = false;
         mimo_usb_set_blank(false);
+        s_force_full_redraw = true;
+        show_boot_toast("Display Awake", 1500);
         return;
     }
 
     if (event_type == 1) {
-        // Short click: switch tab (cycle through Overview -> Agents -> Services -> UART -> Settings)
         s_selected_svc = -1;
         s_font_menu_open = false;
         s_tab = (ui_tab_t)(((int)s_tab + 1) % 5);
@@ -150,15 +162,21 @@ void ui_cockpit_handle_boot_btn(int event_type)
         show_boot_toast(msg, 1800);
         ESP_LOGI(TAG, "BOOT short click -> tab %s", TNAME[(int)s_tab]);
     } else if (event_type == 2) {
-        // Hold 2s: toggle UART+IP / USB-IP mode
         deck_config_t cfg;
         deck_config_get(&cfg);
         cfg.usbip_force = !cfg.usbip_force;
         deck_config_save(&cfg);
+        s_mode_toggled_before_6s = true;
         show_boot_toast(cfg.usbip_force ? "BOOT 2s -> Mode: USB/IP" : "BOOT 2s -> Mode: UART+IP", 3000);
         ESP_LOGI(TAG, "BOOT 2s hold -> usbip_force=%d", (int)cfg.usbip_force);
     } else if (event_type == 3) {
-        // Hold 6s: force Web Server ON for OTA / Settings without touch
+        if (s_mode_toggled_before_6s) {
+            s_mode_toggled_before_6s = false;
+            deck_config_t cfg;
+            deck_config_get(&cfg);
+            cfg.usbip_force = !cfg.usbip_force;
+            deck_config_save(&cfg);
+        }
         s_web_forced = true;
         if (!web_server_is_running()) {
             web_server_start();
@@ -880,8 +898,10 @@ void ui_cockpit_render(void)
         if (s_dimmed) {
             s_dimmed = false;
             mimo_usb_set_blank(false);
+            s_force_full_redraw = true;
         }
-    } else if (!s_dimmed && cfg.sleep_min > 0 && s_last_activity_ms > 0) {
+    } else if (!s_dimmed && !s_uart_fullscreen && cfg.sleep_min > 0 && s_last_activity_ms > 0) {
+        // Pause Auto-Sleep while in Hub No-Touch mode so display doesn't blank without touch!
         int64_t idle_ms = now_ms - s_last_activity_ms;
         if (idle_ms >= (int64_t)cfg.sleep_min * 60000LL) {
             s_dimmed = true;

@@ -20,11 +20,12 @@
 
 static const char *TAG = "main";
 static volatile TaskHandle_t s_ui_task_hdl = NULL;
+static volatile bool s_boot_dirty = false;
 
 // Onboard BOOT button (GPIO 0, active LOW):
-// - Short click (<1.5s): switch tab
-// - Hold 2s..5.9s: toggle Mode (UART+IP <-> USB/IP)
-// - Hold >=6s (fires immediately): force Web: ON for OTA / Settings
+// - Short click (<1.8s): switch tab (or wake screen)
+// - Hold 1.8s (fires immediately!): toggle Mode (UART+IP <-> USB/IP)
+// - Hold 5.5s (fires immediately!): revert 2s toggle & force Web: ON for OTA / Settings
 static void boot_btn_task(void *arg)
 {
     (void)arg;
@@ -38,6 +39,7 @@ static void boot_btn_task(void *arg)
     gpio_config(&io);
 
     bool pressed = false;
+    bool fired_2s = false;
     bool fired_6s = false;
     int64_t down_ms = 0;
 
@@ -47,21 +49,25 @@ static void boot_btn_task(void *arg)
 
         if (low && !pressed) {
             pressed = true;
+            fired_2s = false;
             fired_6s = false;
             down_ms = now;
-        } else if (low && pressed && !fired_6s && (now - down_ms) >= 6000) {
+        } else if (low && pressed && !fired_2s && (now - down_ms) >= 1800) {
+            fired_2s = true;
+            ui_cockpit_handle_boot_btn(2); // Fires immediately at 1.8s -> Toggle Mode!
+            s_boot_dirty = true;
+            if (s_ui_task_hdl) xTaskNotifyGive((TaskHandle_t)s_ui_task_hdl);
+        } else if (low && pressed && !fired_6s && (now - down_ms) >= 5500) {
             fired_6s = true;
-            ui_cockpit_handle_boot_btn(3); // Hold 6s -> Web: ON
+            ui_cockpit_handle_boot_btn(3); // Fires immediately at 5.5s -> Web: ON!
+            s_boot_dirty = true;
             if (s_ui_task_hdl) xTaskNotifyGive((TaskHandle_t)s_ui_task_hdl);
         } else if (!low && pressed) {
             int64_t held = now - down_ms;
             pressed = false;
-            if (!fired_6s) {
-                if (held >= 2000) {
-                    ui_cockpit_handle_boot_btn(2); // Hold 2s -> Toggle UART+IP / USB-IP
-                } else if (held >= 40) {
-                    ui_cockpit_handle_boot_btn(1); // Short click -> Switch Tab
-                }
+            if (!fired_2s && !fired_6s && held >= 40) {
+                ui_cockpit_handle_boot_btn(1); // Short click -> Switch Tab / Wake
+                s_boot_dirty = true;
                 if (s_ui_task_hdl) xTaskNotifyGive((TaskHandle_t)s_ui_task_hdl);
             }
         }
@@ -119,14 +125,8 @@ static void ui_display_task(void *arg)
 
         // Auto Hub-Mode detection:
         // - If Touch is connected (direct cable without Hub) -> always restore normal UI with Bottom Dock.
-        // - If Display is connected WITHOUT Touch for >3.5s (Hub mode) AND a USB-UART or USB/IP device is
-        //   attached -> automatically switch to Full-Screen UART Console (hides Bottom Dock for +56px height!).
-        usb_uart_status_t ustat = {0};
-        usb_uart_get_status(&ustat);
-        usbip_status_t ipstat = {0};
-        usbip_get_status(&ipstat);
-        bool hub_extra = (ustat.connected || ipstat.device_exported);
-
+        // - If Display is connected WITHOUT Touch for >3.5s (plugged through USB Hub!) ->
+        //   automatically switch to Full-Screen UART Console (hides Bottom Dock for +56px height!).
         if (ms.touch_connected) {
             no_touch_ticks = 0;
             was_hub_extra = false;
@@ -136,16 +136,10 @@ static void ui_display_task(void *arg)
             }
         } else if (ms.display_connected) {
             if (no_touch_ticks < 60) no_touch_ticks++;
-            if (no_touch_ticks >= 24) {
-                if (hub_extra && !was_hub_extra) {
-                    was_hub_extra = true;
-                    ui_cockpit_set_hub_uart_fullscreen(true);
-                    touched = true;
-                } else if (!hub_extra && was_hub_extra) {
-                    was_hub_extra = false;
-                    ui_cockpit_set_hub_uart_fullscreen(false);
-                    touched = true;
-                }
+            if (no_touch_ticks >= 24 && !was_hub_extra) {
+                was_hub_extra = true;
+                ui_cockpit_set_hub_uart_fullscreen(true);
+                touched = true;
             }
         } else {
             no_touch_ticks = 0;
@@ -168,9 +162,11 @@ static void ui_display_task(void *arg)
         bool dim_before = ui_cockpit_is_dimmed();
         bool just_woke = was_dimmed && !dim_before;
 
+        bool boot_act = s_boot_dirty;
+        s_boot_dirty = false;
         uint32_t ver = mission_state_get_version();
         uint32_t uver = usb_uart_get_log_version();
-        if (touched || ver != last_ver || uver != last_uart_ver || just_plugged || just_woke || (tick % 8 == 0)) {
+        if (touched || boot_act || ver != last_ver || uver != last_uart_ver || just_plugged || just_woke || (tick % 8 == 0)) {
             last_ver = ver;
             last_uart_ver = uver;
             ui_cockpit_render();
@@ -180,8 +176,9 @@ static void ui_display_task(void *arg)
                 just_woke = true;
             }
             was_dimmed = dim_after;
+            bool force_full = just_plugged || just_woke || ui_cockpit_consume_full_redraw();
             if (ms.display_connected) {
-                mimo_usb_flush_framebuffer(just_plugged || just_woke);
+                mimo_usb_flush_framebuffer(force_full);
             }
         } else {
             was_dimmed = dim_before;
