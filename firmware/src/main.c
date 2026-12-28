@@ -92,6 +92,11 @@ static void ui_display_task(void *arg)
             ui_cockpit_handle_touch(tx, ty);
             touched = true;
         }
+        ble_hid_event_t hev;
+        while (ble_hid_pop_event(&hev)) {
+            ui_cockpit_handle_hid(&hev);
+            touched = true;
+        }
 
         mimo_usb_status_t ms = {0};
         mimo_usb_get_status(&ms);
@@ -147,19 +152,16 @@ static void ui_display_task(void *arg)
             was_hub_extra = false;
         }
 
-        // BLE control: follow user toggle in Settings (BLE: ON/OFF).
-        // When Mimo display is NOT connected for >4s, also allow BLE for standalone battery check.
-        deck_config_t bcfg;
-        deck_config_get(&bcfg);
-        if (bcfg.ble_enabled) {
-            ble_battery_set_enabled(true);
-        } else if (ms.display_connected) {
+        // Automatic Dual-Role BLE Switcher (saves RAM & zero coex conflict):
+        // - Display CONNECTED -> BLE HID Host (Keyboard/Mouse input; Battery advertising OFF)
+        // - Display DISCONNECTED (>4s, headless) -> BLE Peripheral Battery (0x180F phone widget ON)
+        if (ms.display_connected) {
             no_mimo_ticks = 0;
-            ble_battery_set_enabled(false);
+            ble_set_auto_mode(BLE_MODE_HID_HOST);
         } else {
             if (no_mimo_ticks < 30) no_mimo_ticks++;
             if (no_mimo_ticks >= 27) {
-                ble_battery_set_enabled(true);
+                ble_set_auto_mode(BLE_MODE_PERIPH_BATT);
             }
         }
 

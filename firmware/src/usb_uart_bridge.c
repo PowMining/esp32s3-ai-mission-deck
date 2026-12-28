@@ -219,6 +219,25 @@ static void usb_uart_tx(const uint8_t *data, size_t len)
     }
 }
 
+void usb_uart_send_line(const char *line)
+{
+    if (!line) return;
+    size_t len = strlen(line);
+    char echo[UART_LOG_LINE_LEN];
+    snprintf(echo, sizeof(echo), "> %s", line);
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    push_line_locked(echo);
+    xSemaphoreGive(s_lock);
+
+    if (!s_ready || !s_dev || !s_ep_out) return;
+    char out[72];
+    if (len > 60) len = 60;
+    memcpy(out, line, len);
+    out[len++] = '\r';
+    out[len++] = '\n';
+    usb_uart_tx((const uint8_t *)out, len);
+}
+
 static void uart_worker_task(void *arg)
 {
     (void)arg;

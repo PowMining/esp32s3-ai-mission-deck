@@ -28,6 +28,11 @@ static int s_selected_svc = -1;
 static int64_t s_last_activity_ms = 0;
 static char s_boot_toast[64] = {0};
 static int64_t s_boot_toast_until_ms = 0;
+static char s_uart_cmd[64] = {0};
+static int s_mouse_x = UI_WIDTH / 2;
+static int s_mouse_y = UI_HEIGHT / 2;
+static uint8_t s_mouse_prev_btn = 0;
+static int64_t s_mouse_active_until_ms = 0;
 static mission_snapshot_t s_render_snap;
 static mission_snapshot_t s_touch_snap;
 static char s_uart_vis[20][UART_LOG_LINE_LEN];
@@ -575,8 +580,11 @@ static void draw_tab_uart(const wifi_portal_status_t *wifi, const deck_config_t 
     }
 
     // Console Terminal Box: expands +56px taller (20 lines) when Bottom Dock is hidden in Hub Full-Screen Mode!
+    ble_hid_status_t hs = {0};
+    ble_hid_get_status(&hs);
+    bool show_cmd = hs.hid_connected || (s_uart_cmd[0] != '\0');
     const int term_h = fullscreen ? 328 : 272;
-    const int max_lines = fullscreen ? 20 : 16;
+    const int max_lines = (fullscreen ? 20 : 16) - (show_cmd ? 2 : 0);
     const int btn_y = fullscreen ? 430 : 374;
 
     ui_fb_fill_round_rect(14, 94, 772, term_h, 12, COL_BLACK);
@@ -596,11 +604,19 @@ static void draw_tab_uart(const wifi_portal_status_t *wifi, const deck_config_t 
                 col = COL_RED;
             } else if (strstr(s_uart_vis[i], "W (") || strstr(s_uart_vis[i], "WARN")) {
                 col = COL_ORANGE;
-            } else if (strstr(s_uart_vis[i], "I (") || strstr(s_uart_vis[i], "[UART]")) {
+            } else if (strstr(s_uart_vis[i], "I (") || strstr(s_uart_vis[i], "[UART]") || s_uart_vis[i][0] == '>') {
                 col = COL_GREEN;
             }
             ui_fb_draw_text(24, 100 + i * 16, s_uart_vis[i], col, 1, 92);
         }
+    }
+
+    if (show_cmd) {
+        int cy = 94 + term_h - 28;
+        ui_fb_fill_rect(16, cy - 2, 768, 1, COL_BORDER);
+        char prompt[80];
+        snprintf(prompt, sizeof(prompt), "TX> %s_", s_uart_cmd);
+        ui_fb_draw_text(24, cy + 4, prompt, COL_BLUE, 1, 76);
     }
 
     // Bottom 4 Control Buttons — sits at y=430 in Full-Screen Hub Mode, y=374 in normal mode
@@ -675,24 +691,25 @@ static void draw_tab_settings(const wifi_portal_status_t *wifi, const deck_confi
 
     battery_status_t batt = {0};
     battery_mon_get_status(&batt);
-    bool ble_conn = false, ble_act = false;
-    char ble_name[32] = {0};
-    ble_battery_get_status(&ble_conn, &ble_act, ble_name, sizeof(ble_name));
+    ble_hid_status_t hs = {0};
+    ble_hid_get_status(&hs);
 
-    const char *ble_lbl = ble_conn ? "Connected" : (ble_act ? ble_name : "Off (Display)");
+    const char *ble_lbl = hs.hid_connected ? hs.hid_peer_name
+                        : (hs.hid_scanning ? "Scanning HID..."
+                        : (hs.hid_has_bonded ? "HID Standby" : "Auto (No KB)"));
     if (batt.present) {
         if (batt.esp_temp_valid) {
-            snprintf(line, sizeof(line), "3S: %.2fV (%u%%)  ESP32: %.1fC  BLE: %s",
+            snprintf(line, sizeof(line), "3S: %.2fV (%u%%)  ESP32: %.1fC  KB: %s",
                      batt.voltage_v, (unsigned)batt.percent, batt.esp_temp_c, ble_lbl);
         } else {
-            snprintf(line, sizeof(line), "3S: %.2fV (%u%%)  BLE: %s",
+            snprintf(line, sizeof(line), "3S: %.2fV (%u%%)  KB: %s",
                      batt.voltage_v, (unsigned)batt.percent, ble_lbl);
         }
     } else {
         if (batt.esp_temp_valid) {
-            snprintf(line, sizeof(line), "ESP32 CPU: %.1fC  BLE: %s", batt.esp_temp_c, ble_lbl);
+            snprintf(line, sizeof(line), "ESP32 CPU: %.1fC  KB: %s", batt.esp_temp_c, ble_lbl);
         } else {
-            snprintf(line, sizeof(line), "3S Battery: Standby (GPIO2)  BLE: %s", ble_lbl);
+            snprintf(line, sizeof(line), "3S Battery: Standby (GPIO2)  KB: %s", ble_lbl);
         }
     }
     ui_fb_draw_text(28, 240, line, batt.low_warning ? COL_RED : COL_MUTED, 1, 56);
@@ -772,13 +789,13 @@ static void draw_tab_settings(const wifi_portal_status_t *wifi, const deck_confi
                       web_on ? "Web: ON" : "Web: OFF",
                       web_on ? COL_GREEN : COL_MUTED, 1);
 
-    // Row 3 (y=280, h=50): 2 side-by-side buttons: [BLE Toggle] + [Auto-Sleep Timer]
-    ui_fb_draw_button(486, 280, 136, 50, 12,
-                      cfg->ble_enabled ? COL_BLUE_DK : COL_SURFACE2,
-                      cfg->ble_enabled ? COL_BLUE : COL_BORDER,
-                      ICON_COUNT, COL_BLUE,
-                      cfg->ble_enabled ? "BLE: ON" : "BLE: OFF",
-                      cfg->ble_enabled ? COL_BLUE : COL_MUTED, 1);
+    // Row 3 (y=280, h=50): 2 side-by-side buttons: [BLE KB/Mouse Pair] + [Auto-Sleep Timer]
+    const char *kb_btn = hs.hid_scanning ? "Scanning..."
+                       : (hs.hid_connected ? "KB: Linked" : "Pair KB/Ms");
+    uint16_t kb_bg = hs.hid_connected ? COL_GREEN_DK : (hs.hid_scanning ? COL_ORANGE_DK : COL_BLUE_DK);
+    uint16_t kb_fg = hs.hid_connected ? COL_GREEN : (hs.hid_scanning ? COL_ORANGE : COL_BLUE);
+    ui_fb_draw_button(486, 280, 136, 50, 12, kb_bg, kb_fg,
+                      ICON_COUNT, kb_fg, kb_btn, kb_fg, 1);
 
     char slp_lbl[16];
     if (cfg->sleep_min == 0) snprintf(slp_lbl, sizeof(slp_lbl), "Auto: Off");
@@ -908,6 +925,90 @@ void ui_cockpit_render(void)
         draw_approval_sheet(waiting);
     } else if (s_selected_svc >= 0 && s_selected_svc < s_render_snap.service_count) {
         draw_service_sheet(&s_render_snap, s_selected_svc);
+    }
+
+    // Crisp Apple-style virtual cursor when BLE Mouse is active
+    if (now_ms < s_mouse_active_until_ms) {
+        ui_fb_fill_circle(s_mouse_x, s_mouse_y, 6, COL_BLACK);
+        ui_fb_fill_circle(s_mouse_x, s_mouse_y, 4, COL_TEXT);
+        ui_fb_fill_circle(s_mouse_x, s_mouse_y, 2, COL_BLUE);
+    }
+}
+
+void ui_cockpit_handle_hid(const ble_hid_event_t *ev)
+{
+    if (!ev) return;
+    int64_t now = esp_timer_get_time() / 1000;
+    s_last_activity_ms = now;
+
+    if (s_dimmed) {
+        s_dimmed = false;
+        mimo_usb_set_blank(false);
+        return;
+    }
+
+    if (ev->type == BLE_HID_EV_MOUSE) {
+        s_mouse_x += (int)ev->dx * 2;
+        s_mouse_y += (int)ev->dy * 2;
+        if (s_mouse_x < 0) s_mouse_x = 0;
+        if (s_mouse_x >= UI_WIDTH) s_mouse_x = UI_WIDTH - 1;
+        if (s_mouse_y < 0) s_mouse_y = 0;
+        if (s_mouse_y >= UI_HEIGHT) s_mouse_y = UI_HEIGHT - 1;
+        s_mouse_active_until_ms = now + 8000;
+
+        bool left_down = (ev->buttons & 0x01) != 0;
+        bool prev_left = (s_mouse_prev_btn & 0x01) != 0;
+        s_mouse_prev_btn = ev->buttons;
+        if (left_down && !prev_left) {
+            ui_cockpit_handle_touch(s_mouse_x, s_mouse_y);
+        }
+        return;
+    }
+
+    if (ev->type != BLE_HID_EV_KEY) return;
+    uint8_t k = ev->key;
+
+    // Approval Popup shortcuts: Enter / Y = Approve, Esc / N = Reject
+    get_effective_snapshot(&s_touch_snap, NULL);
+    const ai_agent_info_t *waiting = find_waiting_agent(&s_touch_snap);
+    if (waiting) {
+        if (k == BLE_KEY_ENTER || k == 'y' || k == 'Y') {
+            mission_state_enqueue_action(waiting->id, waiting->source, waiting->approval_id, "approve", "");
+        } else if (k == BLE_KEY_ESC || k == 'n' || k == 'N') {
+            mission_state_enqueue_action(waiting->id, waiting->source, waiting->approval_id, "reject", "");
+        }
+        return;
+    }
+
+    // Global Function / Control hotkeys
+    if (k >= BLE_KEY_F1 && k <= BLE_KEY_F5) {
+        s_selected_svc = -1;
+        s_font_menu_open = false;
+        s_tab = (ui_tab_t)(k - BLE_KEY_F1);
+        return;
+    }
+    if (k == BLE_KEY_ESC) {
+        s_selected_svc = -1;
+        s_font_menu_open = false;
+        return;
+    }
+    if (k == BLE_KEY_CTRL_L) { usb_uart_clear_log(); show_boot_toast("KB: Clear UART Log", 1500); return; }
+    if (k == BLE_KEY_CTRL_P) { usb_uart_set_paused(!usb_uart_is_paused()); show_boot_toast(usb_uart_is_paused() ? "KB: UART Paused" : "KB: UART Resumed", 1500); return; }
+    if (k == BLE_KEY_CTRL_M) { ui_cockpit_handle_boot_btn(2); return; }
+    if (k == BLE_KEY_CTRL_W) { ui_cockpit_handle_boot_btn(3); return; }
+
+    // Direct UART command typing when on UART tab
+    if (s_tab == UI_TAB_UART) {
+        size_t len = strlen(s_uart_cmd);
+        if (k == BLE_KEY_ENTER) {
+            usb_uart_send_line(s_uart_cmd);
+            s_uart_cmd[0] = '\0';
+        } else if (k == BLE_KEY_BACKSPACE) {
+            if (len > 0) s_uart_cmd[len - 1] = '\0';
+        } else if (k >= 0x20 && k <= 0x7E && len < sizeof(s_uart_cmd) - 1) {
+            s_uart_cmd[len] = (char)k;
+            s_uart_cmd[len + 1] = '\0';
+        }
     }
 }
 
@@ -1091,9 +1192,15 @@ void ui_cockpit_handle_touch(int x, int y)
             return;
         }
         if (hit(x, y, 486, 280, 136, 50)) {
-            cfg.ble_enabled = !cfg.ble_enabled;
-            deck_config_save(&cfg);
-            ble_battery_set_enabled(cfg.ble_enabled);
+            ble_hid_status_t hs = {0};
+            ble_hid_get_status(&hs);
+            if (hs.hid_connected || hs.hid_has_bonded) {
+                ble_hid_forget_and_pair();
+                show_boot_toast("BLE: Re-pairing Keyboard/Mouse (20s)...", 4000);
+            } else {
+                ble_hid_start_pair_scan();
+                show_boot_toast("BLE: Scanning Keyboard/Mouse (20s)...", 4000);
+            }
             return;
         }
         if (hit(x, y, 632, 280, 136, 50)) {
