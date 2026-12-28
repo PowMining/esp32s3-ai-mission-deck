@@ -644,6 +644,7 @@ static void client_event_cb(const usb_host_client_event_msg_t *msg, void *arg)
             s_dl_blanked = false;
             usb_host_interface_release(s_client, s_dl_dev, 0);
             usb_host_device_close(s_client, s_dl_dev);
+            if (s_dl_bulk_xfer) { usb_host_transfer_free(s_dl_bulk_xfer); s_dl_bulk_xfer = NULL; }
             s_dl_dev = NULL;
             s_dl_addr = 0;
             s_dl_ep_out = 0;
