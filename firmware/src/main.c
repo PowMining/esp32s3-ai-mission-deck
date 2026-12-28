@@ -4,7 +4,9 @@
 #include "ble_battery.h"
 #include "cloud_sync.h"
 #include "deck_config.h"
+#include "driver/gpio.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "mimo_usb_host.h"
@@ -17,17 +19,69 @@
 #include "wifi_portal.h"
 
 static const char *TAG = "main";
+static volatile TaskHandle_t s_ui_task_hdl = NULL;
+
+// Onboard BOOT button (GPIO 0, active LOW):
+// - Short click (<1.5s): switch tab
+// - Hold 2s..5.9s: toggle Mode (UART+IP <-> USB/IP)
+// - Hold >=6s (fires immediately): force Web: ON for OTA / Settings
+static void boot_btn_task(void *arg)
+{
+    (void)arg;
+    gpio_config_t io = {
+        .pin_bit_mask = (1ULL << GPIO_NUM_0),
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    gpio_config(&io);
+
+    bool pressed = false;
+    bool fired_6s = false;
+    int64_t down_ms = 0;
+
+    for (;;) {
+        bool low = (gpio_get_level(GPIO_NUM_0) == 0);
+        int64_t now = esp_timer_get_time() / 1000;
+
+        if (low && !pressed) {
+            pressed = true;
+            fired_6s = false;
+            down_ms = now;
+        } else if (low && pressed && !fired_6s && (now - down_ms) >= 6000) {
+            fired_6s = true;
+            ui_cockpit_handle_boot_btn(3); // Hold 6s -> Web: ON
+            if (s_ui_task_hdl) xTaskNotifyGive((TaskHandle_t)s_ui_task_hdl);
+        } else if (!low && pressed) {
+            int64_t held = now - down_ms;
+            pressed = false;
+            if (!fired_6s) {
+                if (held >= 2000) {
+                    ui_cockpit_handle_boot_btn(2); // Hold 2s -> Toggle UART+IP / USB-IP
+                } else if (held >= 40) {
+                    ui_cockpit_handle_boot_btn(1); // Short click -> Switch Tab
+                }
+                if (s_ui_task_hdl) xTaskNotifyGive((TaskHandle_t)s_ui_task_hdl);
+            }
+        }
+        vTaskDelay(pdMS_TO_TICKS(25));
+    }
+}
 
 static void ui_display_task(void *arg)
 {
     (void)arg;
-    mimo_usb_set_ui_task(xTaskGetCurrentTaskHandle());
+    s_ui_task_hdl = xTaskGetCurrentTaskHandle();
+    mimo_usb_set_ui_task(s_ui_task_hdl);
 
     uint32_t last_ver = 0;
     uint32_t last_uart_ver = 0;
     bool was_connected = false;
     bool was_dimmed = false;
+    bool was_hub_extra = false;
     int no_mimo_ticks = 0;
+    int no_touch_ticks = 0;
     int mimo_on_ticks = 0;
     int tick = 0;
 
@@ -56,6 +110,41 @@ static void ui_display_task(void *arg)
             if (!web_server_is_running()) {
                 web_server_start();
             }
+        }
+
+        // Auto Hub-Mode detection:
+        // - If Touch is connected (direct cable without Hub) -> always restore normal UI with Bottom Dock.
+        // - If Display is connected WITHOUT Touch for >3.5s (Hub mode) AND a USB-UART or USB/IP device is
+        //   attached -> automatically switch to Full-Screen UART Console (hides Bottom Dock for +56px height!).
+        usb_uart_status_t ustat = {0};
+        usb_uart_get_status(&ustat);
+        usbip_status_t ipstat = {0};
+        usbip_get_status(&ipstat);
+        bool hub_extra = (ustat.connected || ipstat.device_exported);
+
+        if (ms.touch_connected) {
+            no_touch_ticks = 0;
+            was_hub_extra = false;
+            if (ui_cockpit_is_uart_fullscreen()) {
+                ui_cockpit_set_hub_uart_fullscreen(false);
+                touched = true;
+            }
+        } else if (ms.display_connected) {
+            if (no_touch_ticks < 60) no_touch_ticks++;
+            if (no_touch_ticks >= 24) {
+                if (hub_extra && !was_hub_extra) {
+                    was_hub_extra = true;
+                    ui_cockpit_set_hub_uart_fullscreen(true);
+                    touched = true;
+                } else if (!hub_extra && was_hub_extra) {
+                    was_hub_extra = false;
+                    ui_cockpit_set_hub_uart_fullscreen(false);
+                    touched = true;
+                }
+            }
+        } else {
+            no_touch_ticks = 0;
+            was_hub_extra = false;
         }
 
         // BLE control: follow user toggle in Settings (BLE: ON/OFF).
@@ -128,6 +217,7 @@ void app_main(void)
     }
 
     xTaskCreatePinnedToCore(ui_display_task, "ui_disp", 8192, NULL, 4, NULL, 1);
+    xTaskCreatePinnedToCore(boot_btn_task, "boot_btn", 2048, NULL, 5, NULL, 0);
 
     ESP_LOGI(TAG, "Ready! Open http://zorin-deck.local/ or http://192.168.4.1/");
 }

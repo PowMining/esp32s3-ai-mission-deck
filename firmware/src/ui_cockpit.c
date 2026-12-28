@@ -23,11 +23,14 @@ static ui_tab_t s_tab = UI_TAB_OVERVIEW;
 static bool s_dimmed = false;
 static bool s_font_menu_open = false;
 static bool s_web_forced = false;
+static bool s_uart_fullscreen = false;
 static int s_selected_svc = -1;
 static int64_t s_last_activity_ms = 0;
+static char s_boot_toast[64] = {0};
+static int64_t s_boot_toast_until_ms = 0;
 static mission_snapshot_t s_render_snap;
 static mission_snapshot_t s_touch_snap;
-static char s_uart_vis[16][UART_LOG_LINE_LEN];
+static char s_uart_vis[20][UART_LOG_LINE_LEN];
 
 static bool hit(int tx, int ty, int x, int y, int w, int h)
 {
@@ -92,6 +95,76 @@ bool ui_cockpit_is_dimmed(void)
 bool ui_cockpit_web_forced(void)
 {
     return s_web_forced;
+}
+
+bool ui_cockpit_is_uart_fullscreen(void)
+{
+    return s_uart_fullscreen;
+}
+
+static void show_boot_toast(const char *msg, int dur_ms)
+{
+    snprintf(s_boot_toast, sizeof(s_boot_toast), "%s", msg ? msg : "");
+    s_boot_toast_until_ms = (esp_timer_get_time() / 1000) + dur_ms;
+}
+
+void ui_cockpit_set_hub_uart_fullscreen(bool enable)
+{
+    if (s_uart_fullscreen == enable) return;
+    s_uart_fullscreen = enable;
+    if (enable) {
+        s_tab = UI_TAB_UART;
+        s_selected_svc = -1;
+        s_font_menu_open = false;
+        s_dimmed = false;
+        mimo_usb_set_blank(false);
+        show_boot_toast("HUB MODE: Full-Screen UART (BOOT: Click/2s/6s)", 4000);
+        ESP_LOGI(TAG, "Entered Full-Screen Hub UART mode (Bottom Dock hidden)");
+    } else {
+        ESP_LOGI(TAG, "Exited Full-Screen Hub UART mode (Normal UI restored)");
+    }
+}
+
+void ui_cockpit_handle_boot_btn(int event_type)
+{
+    s_last_activity_ms = esp_timer_get_time() / 1000;
+    if (s_dimmed) {
+        s_dimmed = false;
+        mimo_usb_set_blank(false);
+        return;
+    }
+
+    if (event_type == 1) {
+        // Short click: switch tab (cycle through Overview -> Agents -> Services -> UART -> Settings)
+        s_selected_svc = -1;
+        s_font_menu_open = false;
+        s_tab = (ui_tab_t)(((int)s_tab + 1) % 5);
+        static const char *TNAME[5] = {"Overview", "Agents", "Services", "UART Console", "Settings"};
+        char msg[48];
+        snprintf(msg, sizeof(msg), "BOOT -> Tab: %s", TNAME[(int)s_tab]);
+        show_boot_toast(msg, 1800);
+        ESP_LOGI(TAG, "BOOT short click -> tab %s", TNAME[(int)s_tab]);
+    } else if (event_type == 2) {
+        // Hold 2s: toggle UART+IP / USB-IP mode
+        deck_config_t cfg;
+        deck_config_get(&cfg);
+        cfg.usbip_force = !cfg.usbip_force;
+        deck_config_save(&cfg);
+        show_boot_toast(cfg.usbip_force ? "BOOT 2s -> Mode: USB/IP" : "BOOT 2s -> Mode: UART+IP", 3000);
+        ESP_LOGI(TAG, "BOOT 2s hold -> usbip_force=%d", (int)cfg.usbip_force);
+    } else if (event_type == 3) {
+        // Hold 6s: force Web Server ON for OTA / Settings without touch
+        s_web_forced = true;
+        if (!web_server_is_running()) {
+            web_server_start();
+        }
+        wifi_portal_status_t w;
+        wifi_portal_get_status(&w);
+        char msg[64];
+        snprintf(msg, sizeof(msg), "BOOT 6s -> Web: ON (%s)", w.sta_connected ? w.sta_ip : w.ap_ip);
+        show_boot_toast(msg, 5000);
+        ESP_LOGI(TAG, "BOOT 6s hold -> Web Server forced ON");
+    }
 }
 
 static void draw_battery_widget(int x, int y, const battery_status_t *b)
@@ -465,7 +538,7 @@ static void draw_service_sheet(const mission_snapshot_t *snap, int idx)
                       ICON_COUNT, COL_TEXT, "Close", COL_TEXT, 2);
 }
 
-static void draw_tab_uart(const wifi_portal_status_t *wifi, const deck_config_t *cfg)
+static void draw_tab_uart(const wifi_portal_status_t *wifi, const deck_config_t *cfg, bool fullscreen)
 {
     usb_uart_status_t us = {0};
     usb_uart_get_status(&us);
@@ -501,16 +574,21 @@ static void draw_tab_uart(const wifi_portal_status_t *wifi, const deck_config_t 
         ui_fb_draw_text(40, 62, hdr, COL_MUTED, 1, 86);
     }
 
-    // Console Terminal Box (y=94, h=272)
-    ui_fb_fill_round_rect(14, 94, 772, 272, 12, COL_BLACK);
-    ui_fb_draw_round_rect(14, 94, 772, 272, 12, COL_BORDER);
+    // Console Terminal Box: expands +56px taller (20 lines) when Bottom Dock is hidden in Hub Full-Screen Mode!
+    const int term_h = fullscreen ? 328 : 272;
+    const int max_lines = fullscreen ? 20 : 16;
+    const int btn_y = fullscreen ? 430 : 374;
 
-    int n = usb_uart_copy_recent_lines(s_uart_vis, 16);
+    ui_fb_fill_round_rect(14, 94, 772, term_h, 12, COL_BLACK);
+    ui_fb_draw_round_rect(14, 94, 772, term_h, 12, COL_BORDER);
+
+    int n = usb_uart_copy_recent_lines(s_uart_vis, max_lines);
     if (n == 0) {
         ui_fb_draw_text(28, 120, "Waiting for USB-UART (CP2102 / CH340 / FTDI / CDC) or USB/IP device...", COL_DIM, 1, 78);
         ui_fb_draw_text(28, 144, "Zorin Remote (WSS): usbip list -r 127.0.0.1 && sudo usbip attach -r 127.0.0.1 -b 1-X", COL_DIM, 1, 86);
         ui_fb_draw_text(28, 168, "Zorin Local (LAN):  usbip list -r <ESP_IP>  && sudo usbip attach -r <ESP_IP> -b 1-X", COL_DIM, 1, 86);
         ui_fb_draw_text(28, 192, "UART Console (TCP): nc <ESP_IP> 2323   (or socat PTY)", COL_DIM, 1, 84);
+        ui_fb_draw_text(28, 224, "BOOT Button: [Click] Switch Tab  |  [Hold 2s] Mode UART/USB-IP  |  [Hold 6s] Web: ON", COL_BLUE, 1, 88);
     } else {
         for (int i = 0; i < n; i++) {
             uint16_t col = COL_TEXT;
@@ -521,32 +599,32 @@ static void draw_tab_uart(const wifi_portal_status_t *wifi, const deck_config_t 
             } else if (strstr(s_uart_vis[i], "I (") || strstr(s_uart_vis[i], "[UART]")) {
                 col = COL_GREEN;
             }
-            ui_fb_draw_text(24, 102 + i * 16, s_uart_vis[i], col, 1, 92);
+            ui_fb_draw_text(24, 100 + i * 16, s_uart_vis[i], col, 1, 92);
         }
     }
 
-    // Bottom 4 Control Buttons (y=374, h=40) — pixel-perfect centered
+    // Bottom 4 Control Buttons — sits at y=430 in Full-Screen Hub Mode, y=374 in normal mode
     bool paused = usb_uart_is_paused();
-    ui_fb_draw_button(14, 374, 184, 40, 10,
+    ui_fb_draw_button(14, btn_y, 184, 40, 10,
                       paused ? COL_ORANGE_DK : COL_SURFACE2,
                       paused ? COL_ORANGE : COL_BORDER,
                       ICON_COUNT, COL_TEXT,
                       paused ? "Resume Log" : "Pause Log",
                       paused ? COL_ORANGE : COL_TEXT, 1);
 
-    ui_fb_draw_button(210, 374, 184, 40, 10,
+    ui_fb_draw_button(210, btn_y, 184, 40, 10,
                       COL_SURFACE2, COL_BORDER,
                       ICON_COUNT, COL_TEXT,
                       "Clear Log", COL_TEXT, 1);
 
     char b_lbl[24];
     snprintf(b_lbl, sizeof(b_lbl), "Baud: %lu", (unsigned long)us.baudrate);
-    ui_fb_draw_button(406, 374, 184, 40, 10,
+    ui_fb_draw_button(406, btn_y, 184, 40, 10,
                       COL_SURFACE2, COL_BORDER,
                       ICON_COUNT, COL_BLUE,
                       b_lbl, COL_BLUE, 1);
 
-    ui_fb_draw_button(602, 374, 184, 40, 10,
+    ui_fb_draw_button(602, btn_y, 184, 40, 10,
                       cfg->usbip_force ? COL_PURPLE_DK : COL_GREEN_DK,
                       cfg->usbip_force ? COL_PURPLE : COL_GREEN,
                       ICON_COUNT, cfg->usbip_force ? COL_PURPLE : COL_GREEN,
@@ -806,15 +884,25 @@ void ui_cockpit_render(void)
     ui_fb_clear(COL_BG);
     draw_top_bar(&s_render_snap, is_preview, &wifi, &cfg);
 
+    bool hide_dock = (s_tab == UI_TAB_UART && s_uart_fullscreen);
+
     switch (s_tab) {
     case UI_TAB_AGENTS:   draw_tab_agents(&s_render_snap); break;
     case UI_TAB_SERVICES: draw_tab_services(&s_render_snap); break;
-    case UI_TAB_UART:     draw_tab_uart(&wifi, &cfg); break;
+    case UI_TAB_UART:     draw_tab_uart(&wifi, &cfg, hide_dock); break;
     case UI_TAB_SETTINGS: draw_tab_settings(&wifi, &cfg); break;
     default:              draw_tab_overview(&s_render_snap); break;
     }
 
-    draw_bottom_dock();
+    if (!hide_dock) {
+        draw_bottom_dock();
+    }
+
+    if (s_boot_toast[0] && now_ms < s_boot_toast_until_ms) {
+        ui_fb_fill_round_rect(180, 50, 440, 32, 16, COL_BLUE_DK);
+        ui_fb_draw_round_rect(180, 50, 440, 32, 16, COL_BLUE);
+        ui_fb_draw_text_centered(180, 50, 440, 32, s_boot_toast, COL_TEXT, 1);
+    }
 
     if (waiting) {
         draw_approval_sheet(waiting);
