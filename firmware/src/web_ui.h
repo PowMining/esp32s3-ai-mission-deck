@@ -68,12 +68,16 @@ svg{width:15px;height:15px;flex-shrink:0}
     <span class="dot" id="dStatus"></span>
     <span id="pHost">Mission Deck</span>
     <span class="pill" id="pMode">PREVIEW</span>
-    <span class="pill" id="pVer" style="color:var(--blue)">v3.4.0</span>
+    <span class="pill" id="pVer" style="color:var(--blue)">v3.5.0</span>
   </div>
   <div class="seg">
     <button class="on" id="tabDash" onclick="setTab('dash')">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
       Dashboard
+    </button>
+    <button id="tabUsb" onclick="setTab('usb')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+      USB / UART
     </button>
     <button id="tabSet" onclick="setTab('set')">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
@@ -254,15 +258,97 @@ svg{width:15px;height:15px;flex-shrink:0}
       </div>
     </div>
   </section>
+
+  <!-- USB / UART CONSOLE PANE -->
+  <section class="pane" id="pane-usb">
+    <div class="grid">
+      <div class="card">
+        <h2><span class="h-ic"><svg viewBox="0 0 24 24" fill="none" stroke="#0a84ff" stroke-width="2"><path d="M12 2v14"/><path d="M5 9l7-7 7 7"/><circle cx="12" cy="20" r="2"/></svg>USB / USB-IP Device</span><span class="badge b-idle" id="uIpBadge">WAITING</span></h2>
+        <div class="stat-row">
+          <div class="stat"><div class="k">DEVICE ID</div><div class="v" id="uVidPid" style="font-size:17px">--:--</div></div>
+          <div class="stat"><div class="k">BUS ID</div><div class="v" id="uBusId" style="font-size:17px">--</div></div>
+          <div class="stat"><div class="k">URBS</div><div class="v" id="uUrbs" style="font-size:17px">0</div></div>
+        </div>
+        <div class="svc"><span>Device Name / Class</span><b id="uDevName" style="color:var(--txt)">No USB device plugged</b></div>
+        <div class="svc"><span>Remote WSS Tunnel (127.0.0.1:3240)</span><span id="uTunnel" class="badge b-idle">OFFLINE</span></div>
+        <div class="svc"><span>Zorin Client Attached</span><span id="uAttached" class="badge b-idle">NO</span></div>
+        <div class="row" style="margin-top:12px">
+          <button class="btn primary" id="btnUsbMode" onclick="toggleUsbMode()">Mode: UART+IP</button>
+          <span style="font-size:12px;color:var(--mut)">USB/IP forwards UART, Token, iPhone &amp; Flash Drives to Zorin</span>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2><span class="h-ic"><svg viewBox="0 0 24 24" fill="none" stroke="#30d158" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>USB-UART Bridge (:2323)</span><span class="badge b-idle" id="uUartBadge">IDLE</span></h2>
+        <div class="svc"><span>UART Chip</span><b id="uChip">None</b></div>
+        <div class="svc"><span>RX / TX Bytes</span><span id="uBytes" style="font-family:var(--mono);color:var(--mut)">0 / 0 B</span></div>
+        <div class="row" style="margin-top:12px">
+          <select id="uBaudSel" onchange="setUartBaud(this.value)" style="width:auto">
+            <option value="9600">9600 bps</option>
+            <option value="115200" selected>115200 bps</option>
+            <option value="921600">921600 bps</option>
+          </select>
+          <button class="btn" id="btnUartPause" onclick="uartCtrl('pause')">Pause</button>
+          <button class="btn" onclick="uartCtrl('clear')">Clear</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2><span class="h-ic"><svg viewBox="0 0 24 24" fill="none" stroke="#bf5af2" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><polyline points="7 9 10 12 7 15"/><line x1="12" y1="15" x2="17" y2="15"/></svg>Live UART Console</span><span style="font-size:11.5px;color:var(--mut)">TCP :2323 &amp; Web TX</span></h2>
+      <div class="logbox" id="uartLogBox" style="max-height:300px;min-height:180px">Waiting for UART device (CP2102 / CH340 / FTDI / USB-CDC)...</div>
+      <div class="row" style="margin-top:10px">
+        <input id="uartTxIn" placeholder="Type command to send to UART TX..." style="flex:1;font-family:var(--mono)" onkeydown="if(event.key==='Enter')sendUartTx()">
+        <button class="btn primary" onclick="sendUartTx()">Send TX</button>
+      </div>
+    </div>
+  </section>
 </main>
 
 <script>
 let cfgLoaded=false;
 function setTab(t){
   document.getElementById('pane-dash').classList.toggle('on',t==='dash');
+  document.getElementById('pane-usb').classList.toggle('on',t==='usb');
   document.getElementById('pane-set').classList.toggle('on',t==='set');
   document.getElementById('tabDash').classList.toggle('on',t==='dash');
+  document.getElementById('tabUsb').classList.toggle('on',t==='usb');
   document.getElementById('tabSet').classList.toggle('on',t==='set');
+}
+function guessUsbName(vid,pid){
+  if(!vid)return 'No USB device plugged';
+  const v=vid.toString(16).toUpperCase().padStart(4,'0');
+  const p=pid.toString(16).toUpperCase().padStart(4,'0');
+  if(v==='05AC')return 'Apple iPhone / iPad ('+v+':'+p+')';
+  if(v==='125F')return 'A-DATA USB Flash Drive ('+v+':'+p+')';
+  if(v==='0781')return 'SanDisk USB Flash Drive ('+v+':'+p+')';
+  if(v==='0951')return 'Kingston USB Drive ('+v+':'+p+')';
+  if(v==='10C4')return 'Silicon Labs CP210x UART ('+v+':'+p+')';
+  if(v==='1A86')return 'WCH CH340/CH341 UART ('+v+':'+p+')';
+  if(v==='0403')return 'FTDI USB-Serial ('+v+':'+p+')';
+  if(v==='303A')return 'Espressif ESP32 USB ('+v+':'+p+')';
+  if(v==='1050')return 'Yubico Security Key ('+v+':'+p+')';
+  if(v==='08E6'||v==='072F')return 'USB SmartCard / Token ('+v+':'+p+')';
+  return 'Generic USB Device ('+v+':'+p+')';
+}
+async function toggleUsbMode(){
+  await fetch('/api/usb/mode',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+  refresh();
+}
+async function uartCtrl(op){
+  await fetch('/api/uart/ctrl',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({op})});
+  refresh();
+}
+async function setUartBaud(b){
+  await fetch('/api/uart/ctrl',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({op:'baud',baud:Number(b)})});
+  refresh();
+}
+async function sendUartTx(){
+  const inp=document.getElementById('uartTxIn');
+  const line=inp.value;
+  inp.value='';
+  await fetch('/api/uart/tx',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({line})});
+  refresh();
 }
 function badgeCls(st){
   if(st==='WAITING_APPROVAL')return 'b-wait';
@@ -481,6 +567,39 @@ async function refresh(){
       </div>`).join(''):'No active agents.';
 
     document.getElementById('logBox').textContent=(d.logs||[]).join('\n');
+
+    if(d.usbip){
+      const ip=d.usbip;
+      const b=document.getElementById('uIpBadge');
+      b.textContent=ip.attached?'ATTACHED':(ip.exported?'EXPORTED':'WAITING');
+      b.className='badge '+(ip.attached?'b-run':(ip.exported?'b-build':'b-idle'));
+      document.getElementById('uVidPid').textContent=ip.exported?ip.vidpid:'--:--';
+      document.getElementById('uBusId').textContent=ip.exported?ip.busid:'--';
+      document.getElementById('uUrbs').textContent=String(ip.urbs||0);
+      document.getElementById('uDevName').textContent=ip.exported?guessUsbName(ip.vid,ip.pid):'No USB device plugged';
+      const ut=document.getElementById('uTunnel');
+      ut.textContent=ip.remote_online?'ONLINE (127.0.0.1:3240)':'OFFLINE';
+      ut.className='badge '+(ip.remote_online?'b-run':'b-idle');
+      const ua=document.getElementById('uAttached');
+      ua.textContent=ip.attached?'YES (LIVE)':'NO';
+      ua.className='badge '+(ip.attached?'b-run':'b-idle');
+      const bm=document.getElementById('btnUsbMode');
+      bm.textContent=ip.usbip_force?'Mode: USB/IP (Force)':'Mode: UART+IP (Auto)';
+    }
+    if(d.uart){
+      const u=d.uart;
+      const ub=document.getElementById('uUartBadge');
+      ub.textContent=u.connected?(u.chip+' OK'):'IDLE';
+      ub.className='badge '+(u.connected?'b-run':'b-idle');
+      document.getElementById('uChip').textContent=u.connected?(u.chip+' ('+u.vidpid+')'):'None';
+      document.getElementById('uBytes').textContent=(u.rx_bytes||0)+' / '+(u.tx_bytes||0)+' B';
+      document.getElementById('btnUartPause').textContent=u.paused?'Resume':'Pause';
+      const box=document.getElementById('uartLogBox');
+      if(Array.isArray(u.lines)&&u.lines.length){
+        box.textContent=u.lines.join('\n');
+        box.scrollTop=box.scrollHeight;
+      }
+    }
   }catch(e){}
 }
 refresh();

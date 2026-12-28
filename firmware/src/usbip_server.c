@@ -32,7 +32,7 @@ static const char *TAG = "usbip";
 #define USBIP_DIR_OUT          0
 #define USBIP_DIR_IN           1
 
-#define USBIP_MAX_XFER_LEN     4096
+#define USBIP_MAX_XFER_LEN     16384
 #define USBIP_MAX_INTFS        8
 
 typedef struct {

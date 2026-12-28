@@ -19,6 +19,8 @@
 #include "mimo_usb_host.h"
 #include "mission_state.h"
 #include "ui_cockpit.h"
+#include "usb_uart_bridge.h"
+#include "usbip_server.h"
 #include "web_ui.h"
 #include "wifi_portal.h"
 
@@ -179,6 +181,44 @@ static esp_err_t h_state(httpd_req_t *req)
     cJSON_AddNumberToObject(jb, "esp_temp_c", batt.esp_temp_c);
     cJSON_AddNumberToObject(jb, "heap_int_free", (double)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
     cJSON_AddNumberToObject(jb, "heap_psram_free", (double)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+
+    usbip_status_t ip = {0};
+    usbip_get_status(&ip);
+    cJSON *jip = cJSON_AddObjectToObject(root, "usbip");
+    cJSON_AddBoolToObject(jip, "exported", ip.device_exported);
+    cJSON_AddBoolToObject(jip, "attached", ip.client_attached);
+    cJSON_AddBoolToObject(jip, "remote_online", ip.remote_tunnel_online);
+    cJSON_AddBoolToObject(jip, "usbip_force", cfg.usbip_force);
+    char hexbuf[16];
+    snprintf(hexbuf, sizeof(hexbuf), "%04X:%04X", ip.vid, ip.pid);
+    cJSON_AddStringToObject(jip, "vidpid", ip.device_exported ? hexbuf : "");
+    snprintf(hexbuf, sizeof(hexbuf), "1-%u", (unsigned)ip.dev_addr);
+    cJSON_AddStringToObject(jip, "busid", ip.device_exported ? hexbuf : "");
+    cJSON_AddNumberToObject(jip, "vid", ip.vid);
+    cJSON_AddNumberToObject(jip, "pid", ip.pid);
+    cJSON_AddNumberToObject(jip, "urbs", ip.urbs_handled);
+
+    usb_uart_status_t us = {0};
+    usb_uart_get_status(&us);
+    cJSON *ju = cJSON_AddObjectToObject(root, "uart");
+    cJSON_AddBoolToObject(ju, "connected", us.connected);
+    cJSON_AddStringToObject(ju, "chip", us.chip_name);
+    snprintf(hexbuf, sizeof(hexbuf), "%04X:%04X", us.vid, us.pid);
+    cJSON_AddStringToObject(ju, "vidpid", us.connected ? hexbuf : "");
+    cJSON_AddNumberToObject(ju, "baudrate", us.baudrate);
+    cJSON_AddNumberToObject(ju, "rx_bytes", us.rx_bytes);
+    cJSON_AddNumberToObject(ju, "tx_bytes", us.tx_bytes);
+    cJSON_AddBoolToObject(ju, "paused", usb_uart_is_paused());
+    cJSON_AddBoolToObject(ju, "tcp_client", us.tcp_client_connected);
+    cJSON *ulines = cJSON_AddArrayToObject(ju, "lines");
+    char (*uvis)[UART_LOG_LINE_LEN] = heap_caps_malloc(24 * UART_LOG_LINE_LEN, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (uvis) {
+        int n = usb_uart_copy_recent_lines(uvis, 24);
+        for (int i = 0; i < n; i++) {
+            cJSON_AddItemToArray(ulines, cJSON_CreateString(uvis[i]));
+        }
+        free(uvis);
+    }
 
     char cfg_buf[768];
     if (deck_config_to_json(cfg_buf, sizeof(cfg_buf), true) > 0) {
@@ -519,11 +559,71 @@ static esp_err_t h_ota_upload(httpd_req_t *req)
     return ESP_OK;
 }
 
+static esp_err_t h_uart_tx(httpd_req_t *req)
+{
+    char *body = read_body(req, 256);
+    if (body) {
+        cJSON *j = cJSON_Parse(body);
+        free(body);
+        if (j) {
+            cJSON *it = cJSON_GetObjectItem(j, "line");
+            if (it && cJSON_IsString(it)) {
+                usb_uart_send_line(it->valuestring);
+            }
+            cJSON_Delete(j);
+        }
+    }
+    return send_json(req, "{\"ok\":true}");
+}
+
+static esp_err_t h_uart_ctrl(httpd_req_t *req)
+{
+    char *body = read_body(req, 256);
+    if (body) {
+        cJSON *j = cJSON_Parse(body);
+        free(body);
+        if (j) {
+            cJSON *op = cJSON_GetObjectItem(j, "op");
+            if (op && cJSON_IsString(op)) {
+                if (strcmp(op->valuestring, "clear") == 0) usb_uart_clear_log();
+                else if (strcmp(op->valuestring, "pause") == 0) usb_uart_set_paused(!usb_uart_is_paused());
+                else if (strcmp(op->valuestring, "baud") == 0) {
+                    cJSON *b = cJSON_GetObjectItem(j, "baud");
+                    if (b && cJSON_IsNumber(b)) usb_uart_set_baudrate((uint32_t)b->valuedouble);
+                }
+            }
+            cJSON_Delete(j);
+        }
+    }
+    return send_json(req, "{\"ok\":true}");
+}
+
+static esp_err_t h_usb_mode(httpd_req_t *req)
+{
+    char *body = read_body(req, 128);
+    deck_config_t cfg;
+    deck_config_get(&cfg);
+    if (body) {
+        cJSON *j = cJSON_Parse(body);
+        free(body);
+        if (j) {
+            cJSON *it = cJSON_GetObjectItem(j, "usbip_force");
+            if (it && cJSON_IsBool(it)) cfg.usbip_force = cJSON_IsTrue(it);
+            else cfg.usbip_force = !cfg.usbip_force;
+            cJSON_Delete(j);
+        }
+    } else {
+        cfg.usbip_force = !cfg.usbip_force;
+    }
+    deck_config_save(&cfg);
+    return send_json(req, cfg.usbip_force ? "{\"ok\":true,\"usbip_force\":true}" : "{\"ok\":true,\"usbip_force\":false}");
+}
+
 esp_err_t web_server_start(void)
 {
     if (s_srv) return ESP_OK;
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
-    cfg.max_uri_handlers = 20;
+    cfg.max_uri_handlers = 24;
     cfg.stack_size = 10240;
     cfg.lru_purge_enable = true;
 
@@ -545,6 +645,9 @@ esp_err_t web_server_start(void)
         { .uri = "/api/actions",      .method = HTTP_GET,  .handler = h_actions_poll },
         { .uri = "/api/action",       .method = HTTP_POST, .handler = h_action_post },
         { .uri = "/api/touch",        .method = HTTP_POST, .handler = h_touch_inject },
+        { .uri = "/api/uart/tx",      .method = HTTP_POST, .handler = h_uart_tx },
+        { .uri = "/api/uart/ctrl",    .method = HTTP_POST, .handler = h_uart_ctrl },
+        { .uri = "/api/usb/mode",     .method = HTTP_POST, .handler = h_usb_mode },
         { .uri = "/api/wifi/connect", .method = HTTP_POST, .handler = h_wifi_connect },
         { .uri = "/api/wifi/clear",   .method = HTTP_POST, .handler = h_wifi_clear },
         { .uri = "/api/wifi/saved",   .method = HTTP_GET,  .handler = h_wifi_saved },
