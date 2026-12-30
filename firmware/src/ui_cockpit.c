@@ -563,20 +563,19 @@ static void draw_ip_keypad_modal(void)
             int ky = 150 + r * 52;
             bool is_del = (r == 3 && c == 2);
             ui_fb_draw_button(kx, ky, 108, 44, 10,
-                              is_del ? COL_ORANGE_DK : COL_SURFACE2,
-                              is_del ? COL_ORANGE : COL_BORDER,
-                              ICON_COUNT, is_del ? COL_ORANGE : COL_TEXT,
-                              KEYS[r][c], is_del ? COL_ORANGE : COL_TEXT, is_del ? 1 : 2);
+                              COL_SURFACE2, COL_BORDER,
+                              ICON_COUNT, is_del ? COL_MUTED : COL_TEXT,
+                              KEYS[r][c], is_del ? COL_MUTED : COL_TEXT, is_del ? 1 : 2);
         }
     }
 
     // Bottom Action Row: [Clear] [Cancel] [Save]
     ui_fb_draw_button(228, 362, 108, 42, 10, COL_SURFACE2, COL_BORDER,
                       ICON_COUNT, COL_MUTED, "Clear", COL_MUTED, 1);
-    ui_fb_draw_button(346, 362, 108, 42, 10, COL_RED_DK, COL_RED,
-                      ICON_COUNT, COL_RED, "Cancel", COL_RED, 1);
-    ui_fb_draw_button(464, 362, 108, 42, 10, COL_GREEN_DK, COL_GREEN,
-                      ICON_COUNT, COL_GREEN, "Save", COL_GREEN, 1);
+    ui_fb_draw_button(346, 362, 108, 42, 10, COL_SURFACE2, COL_BORDER,
+                      ICON_COUNT, COL_TEXT, "Cancel", COL_TEXT, 1);
+    ui_fb_draw_button(464, 362, 108, 42, 10, COL_BLUE_DK, COL_BLUE,
+                      ICON_COUNT, COL_BLUE, "Save", COL_BLUE, 1);
 }
 
 static void draw_tab_uart(const wifi_portal_status_t *wifi, const deck_config_t *cfg, bool fullscreen)
@@ -608,11 +607,11 @@ static void draw_tab_uart(const wifi_portal_status_t *wifi, const deck_config_t 
         }
         ui_fb_draw_text(124, 61, ip_lbl, cfg->flasher_ip[0] ? COL_TEXT : COL_ORANGE, 1, 24);
 
-        // Baud pill (x=354, y=54, w=116, h=30)
+        // Baud pill (x=354, y=54, w=116, h=30) — neutral action button
         char b_lbl[20];
         snprintf(b_lbl, sizeof(b_lbl), "%lu bps", (unsigned long)(rt.flasher_baud ? rt.flasher_baud : 115200));
         ui_fb_draw_button(354, 54, 116, 30, 8, COL_SURFACE2, COL_BORDER,
-                          ICON_COUNT, COL_BLUE, b_lbl, COL_BLUE, 1);
+                          ICON_COUNT, COL_TEXT, b_lbl, COL_TEXT, 1);
     } else {
         // Mode 1: Zorin PTY Shell (Flasher IP box hidden!)
         char zhdr[96];
@@ -622,21 +621,20 @@ static void draw_tab_uart(const wifi_portal_status_t *wifi, const deck_config_t 
         ui_fb_draw_text(40, 61, zhdr, rt.connected ? COL_GREEN : COL_TEXT, 1, 52);
     }
 
-    // Mode Toggle Pill (x=478, y=54, w=162, h=30)
+    // Mode Toggle Pill (x=478, y=54, w=162, h=30) — clean neutral button
     ui_fb_draw_button(478, 54, 162, 30, 8,
-                      is_zorin ? COL_PURPLE_DK : COL_GREEN_DK,
-                      is_zorin ? COL_PURPLE : COL_GREEN,
-                      ICON_COUNT, is_zorin ? COL_PURPLE : COL_GREEN,
+                      COL_SURFACE2, COL_BORDER,
+                      ICON_COUNT, COL_TEXT,
                       is_zorin ? "Mode: Zorin PTY" : "Mode: Flasher",
-                      is_zorin ? COL_PURPLE : COL_GREEN, 1);
+                      COL_TEXT, 1);
 
-    // Hide/Show Bottom Menu Toggle Pill (x=648, y=54, w=130, h=30)
+    // Hide/Show Bottom Menu Toggle (x=648, y=54, w=130, h=30) — Green when Full-Screen ON, Gray when OFF
     ui_fb_draw_button(648, 54, 130, 30, 8,
-                      fullscreen ? COL_BLUE_DK : COL_SURFACE2,
-                      fullscreen ? COL_BLUE : COL_BORDER,
-                      ICON_COUNT, fullscreen ? COL_BLUE : COL_TEXT,
+                      fullscreen ? COL_GREEN_DK : COL_SURFACE2,
+                      fullscreen ? COL_GREEN : COL_BORDER,
+                      ICON_COUNT, fullscreen ? COL_GREEN : COL_TEXT,
                       fullscreen ? "Show Menu" : "Full Screen",
-                      fullscreen ? COL_BLUE : COL_TEXT, 1);
+                      fullscreen ? COL_GREEN : COL_TEXT, 1);
 
     // Terminal Output Box (expands +56px taller when Bottom Dock is hidden!)
     const int term_h = fullscreen ? 328 : 272;
@@ -675,21 +673,16 @@ static void draw_tab_uart(const wifi_portal_status_t *wifi, const deck_config_t 
         }
     }
 
-    // Quick Shortcut Row (8 buttons across x=14..786, w=90, gap=7, h=40)
+    // Quick Shortcut Row (8 clean monochrome buttons; ONLY active Pause state highlights orange)
     bool paused = remote_term_is_paused();
-    const char *q_lbl[8] = {"^C", "^D", "^L", "Tab", "Esc", "Enter", paused ? "Run" : "Pause", "Clear"};
-    const uint16_t q_bg[8] = {
-        COL_RED_DK, COL_ORANGE_DK, COL_SURFACE2, COL_SURFACE2,
-        COL_SURFACE2, COL_BLUE_DK, paused ? COL_ORANGE_DK : COL_SURFACE2, COL_SURFACE2
-    };
-    const uint16_t q_fg[8] = {
-        COL_RED, COL_ORANGE, COL_TEXT, COL_TEXT,
-        COL_TEXT, COL_BLUE, paused ? COL_ORANGE : COL_TEXT, COL_MUTED
-    };
+    const char *q_lbl[8] = {"^C", "^D", "^L", "Tab", "Esc", "Enter", paused ? "Paused" : "Pause", "Clear"};
     for (int i = 0; i < 8; i++) {
         int bx = 14 + i * 97;
-        ui_fb_draw_button(bx, btn_y, 91, 40, 10, q_bg[i], q_fg[i] == COL_MUTED ? COL_BORDER : q_fg[i],
-                          ICON_COUNT, q_fg[i], q_lbl[i], q_fg[i], 1);
+        bool is_paused_on = (i == 6 && paused);
+        uint16_t bg = is_paused_on ? COL_ORANGE_DK : COL_SURFACE2;
+        uint16_t bd = is_paused_on ? COL_ORANGE : COL_BORDER;
+        uint16_t fg = is_paused_on ? COL_ORANGE : COL_TEXT;
+        ui_fb_draw_button(bx, btn_y, 91, 40, 10, bg, bd, ICON_COUNT, fg, q_lbl[i], fg, 1);
     }
 }
 
@@ -813,52 +806,52 @@ static void draw_tab_settings(const wifi_portal_status_t *wifi, const deck_confi
     ui_fb_draw_button(704, 100, 64, 48, 12, COL_SURFACE2, COL_BORDER,
                       ICON_COUNT, COL_TEXT, "+", COL_TEXT, 2);
 
-    // Button 1: Toggle Cloud / LAN (y=160, h=50) — icon & label balanced at scale=1
+    // Button 1: Toggle Cloud / LAN (y=160, h=50) — clean neutral button
     ui_fb_draw_button(486, 160, 282, 50, 12,
-                      cfg->cloud_mode ? COL_BLUE_DK : COL_SURFACE2,
-                      cfg->cloud_mode ? COL_BLUE : COL_BORDER,
-                      ICON_CLOUD, cfg->cloud_mode ? COL_BLUE : COL_MUTED,
+                      COL_SURFACE2, COL_BORDER,
+                      ICON_CLOUD, cfg->cloud_mode ? COL_GREEN : COL_MUTED,
                       cfg->cloud_mode ? "Mode: Cloud Relay" : "Mode: Local LAN",
                       COL_TEXT, 1);
 
-    // Row 2 (y=220, h=50): 2 side-by-side buttons: [BLE KB ON/OFF] + [Web Server ON/OFF]
+    // Row 2 (y=220, h=50): Strict Toggle Rule — Green = ON, Gray = OFF
     ui_fb_draw_button(486, 220, 136, 50, 12,
-                      cfg->ble_enabled ? COL_BLUE_DK : COL_SURFACE2,
-                      cfg->ble_enabled ? COL_BLUE : COL_BORDER,
-                      ICON_COUNT, COL_BLUE,
+                      cfg->ble_enabled ? COL_GREEN_DK : COL_SURFACE2,
+                      cfg->ble_enabled ? COL_GREEN : COL_BORDER,
+                      ICON_COUNT, cfg->ble_enabled ? COL_GREEN : COL_MUTED,
                       cfg->ble_enabled ? "BLE KB: ON" : "BLE KB: OFF",
-                      cfg->ble_enabled ? COL_BLUE : COL_MUTED, 1);
+                      cfg->ble_enabled ? COL_GREEN : COL_MUTED, 1);
 
     bool web_on = web_server_is_running();
     ui_fb_draw_button(632, 220, 136, 50, 12,
                       web_on ? COL_GREEN_DK : COL_SURFACE2,
                       web_on ? COL_GREEN : COL_BORDER,
-                      ICON_COUNT, COL_GREEN,
+                      ICON_COUNT, web_on ? COL_GREEN : COL_MUTED,
                       web_on ? "Web: ON" : "Web: OFF",
                       web_on ? COL_GREEN : COL_MUTED, 1);
 
-    // Row 3 (y=280, h=50): 2 side-by-side buttons: [BLE KB/Mouse Pair] + [Auto-Sleep Timer]
+    // Row 3 (y=280, h=50): [KB Pair] (Green=Linked, Gray=Idle) + [Auto-Sleep] (Green=ON, Gray=Off)
     const char *kb_btn = hs.hid_scanning ? "Scanning..."
                        : (hs.hid_connected ? "KB: Linked" : "Pair KB/Ms");
-    uint16_t kb_bg = hs.hid_connected ? COL_GREEN_DK : (hs.hid_scanning ? COL_ORANGE_DK : COL_BLUE_DK);
-    uint16_t kb_fg = hs.hid_connected ? COL_GREEN : (hs.hid_scanning ? COL_ORANGE : COL_BLUE);
-    ui_fb_draw_button(486, 280, 136, 50, 12, kb_bg, kb_fg,
+    uint16_t kb_bg = hs.hid_connected ? COL_GREEN_DK : COL_SURFACE2;
+    uint16_t kb_bd = hs.hid_connected ? COL_GREEN : (hs.hid_scanning ? COL_BLUE : COL_BORDER);
+    uint16_t kb_fg = hs.hid_connected ? COL_GREEN : (hs.hid_scanning ? COL_BLUE : COL_TEXT);
+    ui_fb_draw_button(486, 280, 136, 50, 12, kb_bg, kb_bd,
                       ICON_COUNT, kb_fg, kb_btn, kb_fg, 1);
 
     char slp_lbl[16];
     if (cfg->sleep_min == 0) snprintf(slp_lbl, sizeof(slp_lbl), "Auto: Off");
     else snprintf(slp_lbl, sizeof(slp_lbl), "Auto: %um", (unsigned)cfg->sleep_min);
     ui_fb_draw_button(632, 280, 136, 50, 12,
-                      cfg->sleep_min > 0 ? COL_ORANGE_DK : COL_SURFACE2,
-                      cfg->sleep_min > 0 ? COL_ORANGE : COL_BORDER,
-                      ICON_COUNT, COL_ORANGE,
-                      slp_lbl, cfg->sleep_min > 0 ? COL_ORANGE : COL_MUTED, 1);
+                      cfg->sleep_min > 0 ? COL_GREEN_DK : COL_SURFACE2,
+                      cfg->sleep_min > 0 ? COL_GREEN : COL_BORDER,
+                      ICON_COUNT, cfg->sleep_min > 0 ? COL_GREEN : COL_MUTED,
+                      slp_lbl, cfg->sleep_min > 0 ? COL_GREEN : COL_MUTED, 1);
 
-    // Row 4 (y=340, h=50): [Clear Cache] + [Sleep Display]
+    // Row 4 (y=340, h=50): Neutral Action buttons [Clear Cache] + [Sleep]
     ui_fb_draw_button(486, 340, 136, 50, 12,
-                      COL_BLUE_DK, COL_BLUE,
-                      ICON_COUNT, COL_BLUE,
-                      "Clear Cache", COL_BLUE, 1);
+                      COL_SURFACE2, COL_BORDER,
+                      ICON_COUNT, COL_TEXT,
+                      "Clear Cache", COL_TEXT, 1);
     ui_fb_draw_button(632, 340, 136, 50, 12,
                       COL_SURFACE2, COL_BORDER,
                       ICON_MOON, COL_MUTED,

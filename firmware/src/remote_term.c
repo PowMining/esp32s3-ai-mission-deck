@@ -38,6 +38,12 @@ static uint8_t s_tx_buf[TX_QUEUE_CAP];
 static int s_tx_head = 0;
 static int s_tx_tail = 0;
 
+// Static I/O scratch buffers (off stack so TLS 1.3 handshake never overflows stack!)
+static char s_ws_req[512];
+static char s_ws_resp[512];
+static uint8_t s_io_rx[256];
+static uint8_t s_io_tx[128];
+
 static volatile bool s_active = false;
 static volatile bool s_reconnect_req = false;
 static volatile bool s_connected = false;
@@ -325,8 +331,6 @@ static void run_flasher_session(const deck_config_t *cfg)
     push_sys_line(msg);
     ESP_LOGI(TAG, "%s", msg);
 
-    uint8_t rx[256];
-    uint8_t tx[128];
     while (s_active && !s_reconnect_req) {
         if (s_pending_baud != 0) {
             uint32_t b = s_pending_baud;
@@ -334,16 +338,16 @@ static void run_flasher_session(const deck_config_t *cfg)
             apply_flasher_baud_http(host, b);
         }
 
-        int tn = tx_pop(tx, sizeof(tx));
+        int tn = tx_pop(s_io_tx, sizeof(s_io_tx));
         if (tn > 0) {
-            int wn = send(fd, tx, (size_t)tn, 0);
+            int wn = send(fd, s_io_tx, (size_t)tn, 0);
             if (wn < 0) break;
             s_tx_bytes += (uint32_t)wn;
         }
 
-        int rn = recv(fd, rx, sizeof(rx), 0);
+        int rn = recv(fd, s_io_rx, sizeof(s_io_rx), 0);
         if (rn > 0) {
-            ingest_bytes(rx, rn);
+            ingest_bytes(s_io_rx, rn);
         } else if (rn == 0) {
             break;
         } else if (errno != EAGAIN && errno != EWOULDBLOCK) {
@@ -500,34 +504,38 @@ static void run_zorin_pty_session(const deck_config_t *cfg)
         }
     }
 
-    // Send RFC 6455 HTTP Upgrade request
-    char req[512];
-    int rlen = snprintf(req, sizeof(req),
+    // Send RFC 6455 HTTP Upgrade request (omit :443 for standard HTTPS/Cloudflare Host header)
+    char host_hdr[112];
+    if ((is_tls && port == 443) || (!is_tls && port == 80)) {
+        snprintf(host_hdr, sizeof(host_hdr), "%s", host);
+    } else {
+        snprintf(host_hdr, sizeof(host_hdr), "%s:%u", host, (unsigned)port);
+    }
+    int rlen = snprintf(s_ws_req, sizeof(s_ws_req),
                         "GET /ws/terminal HTTP/1.1\r\n"
-                        "Host: %s:%u\r\n"
+                        "Host: %s\r\n"
                         "Upgrade: websocket\r\n"
                         "Connection: Upgrade\r\n"
                         "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
                         "Sec-WebSocket-Version: 13\r\n"
                         "%s%s%s"
                         "\r\n",
-                        host, (unsigned)port,
+                        host_hdr,
                         cfg->api_token[0] ? "Authorization: Bearer " : "",
                         cfg->api_token[0] ? cfg->api_token : "",
                         cfg->api_token[0] ? "\r\n" : "");
 
     bool hs_ok = false;
-    if (ws_write_all(&link, (const uint8_t *)req, (size_t)rlen) > 0) {
-        char resp[512];
+    if (ws_write_all(&link, (const uint8_t *)s_ws_req, (size_t)rlen) > 0) {
         size_t rpos = 0;
-        for (int tries = 0; tries < 50 && rpos < sizeof(resp) - 1; tries++) {
-            int n = ws_read_some(&link, (uint8_t *)resp + rpos, sizeof(resp) - 1 - rpos);
+        for (int tries = 0; tries < 50 && rpos < sizeof(s_ws_resp) - 1; tries++) {
+            int n = ws_read_some(&link, (uint8_t *)s_ws_resp + rpos, sizeof(s_ws_resp) - 1 - rpos);
             if (n < 0) break;
             if (n > 0) {
                 rpos += (size_t)n;
-                resp[rpos] = '\0';
-                if (strstr(resp, "\r\n\r\n")) {
-                    hs_ok = (strstr(resp, " 101 ") != NULL);
+                s_ws_resp[rpos] = '\0';
+                if (strstr(s_ws_resp, "\r\n\r\n")) {
+                    hs_ok = (strstr(s_ws_resp, " 101 ") != NULL);
                     break;
                 }
             } else {
@@ -551,12 +559,10 @@ static void run_zorin_pty_session(const deck_config_t *cfg)
     push_sys_line(msg);
     ESP_LOGI(TAG, "%s", msg);
 
-    uint8_t tx[128];
-    uint8_t payload[256];
     while (s_active && !s_reconnect_req) {
-        int tn = tx_pop(tx, sizeof(tx));
+        int tn = tx_pop(s_io_tx, sizeof(s_io_tx));
         if (tn > 0) {
-            if (ws_send_frame(&link, 0x01, tx, (size_t)tn) < 0) break;
+            if (ws_send_frame(&link, 0x01, s_io_tx, (size_t)tn) < 0) break;
             s_tx_bytes += (uint32_t)tn;
         }
 
@@ -592,19 +598,19 @@ static void run_zorin_pty_session(const deck_config_t *cfg)
         uint64_t off = 0;
         bool io_err = false;
         while (rem > 0) {
-            size_t chunk = rem > sizeof(payload) ? sizeof(payload) : (size_t)rem;
-            if (!ws_read_exact(&link, payload, chunk, 60)) {
+            size_t chunk = rem > sizeof(s_io_rx) ? sizeof(s_io_rx) : (size_t)rem;
+            if (!ws_read_exact(&link, s_io_rx, chunk, 60)) {
                 io_err = true;
                 break;
             }
             if (masked) {
-                for (size_t i = 0; i < chunk; i++) payload[i] ^= mkey[(off + i) & 3];
+                for (size_t i = 0; i < chunk; i++) s_io_rx[i] ^= mkey[(off + i) & 3];
             }
             if (opcode == 0x01 || opcode == 0x02 || opcode == 0x00) {
-                ingest_bytes(payload, (int)chunk);
+                ingest_bytes(s_io_rx, (int)chunk);
             } else if (opcode == 0x09 && off == 0) {
                 // Respond to server PING with PONG
-                ws_send_frame(&link, 0x0A, payload, chunk > 64 ? 64 : chunk);
+                ws_send_frame(&link, 0x0A, s_io_rx, chunk > 64 ? 64 : chunk);
             }
             rem -= chunk;
             off += chunk;
@@ -661,7 +667,8 @@ esp_err_t remote_term_start(void)
     if (!s_lines) {
         s_lines = calloc(REMOTE_TERM_MAX_LINES, REMOTE_TERM_LINE_LEN);
     }
-    xTaskCreatePinnedToCore(remote_term_task, "rem_term", 5120, NULL, 3, NULL, 0);
+    // 9216B stack so mbedTLS TLS 1.3 handshake + CRT bundle verify has generous headroom!
+    xTaskCreatePinnedToCore(remote_term_task, "rem_term", 9216, NULL, 3, NULL, 0);
     return ESP_OK;
 }
 

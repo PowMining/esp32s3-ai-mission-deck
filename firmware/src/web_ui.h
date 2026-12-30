@@ -5,7 +5,7 @@ static const char WEB_UI_HTML[] = R"HTML(<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>Mission Deck v3.7.0</title>
+<title>Mission Deck v3.7.1</title>
 <style>
 :root{
   color-scheme:dark;
@@ -87,7 +87,7 @@ svg{width:15px;height:15px;flex-shrink:0}
     <span class="dot" id="dStatus"></span>
     <span id="pHost">Mission Deck</span>
     <span class="pill" id="pMode">LAN</span>
-    <span class="pill" id="pVer" style="color:var(--blue)">v3.7.0</span>
+    <span class="pill" id="pVer" style="color:var(--blue)">v3.7.1</span>
   </div>
   <div class="seg">
     <button class="on" id="tabDash" onclick="setTab('dash')">Dashboard</button>
@@ -338,7 +338,7 @@ svg{width:15px;height:15px;flex-shrink:0}
         <div style="margin-top:12px;padding-top:10px;border-top:1px solid var(--bd)">
           <div class="row" style="font-size:12px;color:var(--mut);margin-bottom:6px">
             <span>Wi-Fi OTA Firmware Update (.bin)</span>
-            <span id="otaVer" style="color:var(--blue);font-family:var(--mono)">v3.7.0</span>
+            <span id="otaVer" style="color:var(--blue);font-family:var(--mono)">v3.7.1</span>
           </div>
           <div class="row">
             <input id="otaFile" type="file" accept=".bin" style="font-size:12px;flex:1">
