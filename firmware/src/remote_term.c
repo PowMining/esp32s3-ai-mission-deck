@@ -374,6 +374,10 @@ static int ws_write_all(ws_link_t *w, const uint8_t *buf, size_t len)
         int n = w->is_tls
                     ? esp_tls_conn_write(w->tls, buf + sent, len - sent)
                     : send(w->fd, buf + sent, len - sent, 0);
+        if (w->is_tls && (n == ESP_TLS_ERR_SSL_WANT_READ || n == ESP_TLS_ERR_SSL_WANT_WRITE)) {
+            vTaskDelay(pdMS_TO_TICKS(10));
+            continue;
+        }
         if (n <= 0) return -1;
         sent += (size_t)n;
     }
@@ -383,12 +387,27 @@ static int ws_write_all(ws_link_t *w, const uint8_t *buf, size_t len)
 static int ws_read_some(ws_link_t *w, uint8_t *buf, size_t len)
 {
     if (w->is_tls) {
+        // Only call esp_tls_conn_read() when mbedTLS already has buffered bytes OR select() says readable!
+        // Otherwise mbedtls_net_recv_timeout returns MBEDTLS_ERR_SSL_TIMEOUT (-0x6800) with errno=0!
+        ssize_t avail = esp_tls_get_bytes_avail(w->tls);
+        if (avail <= 0) {
+            int sockfd = -1;
+            if (esp_tls_get_conn_sockfd(w->tls, &sockfd) != ESP_OK || sockfd < 0) return -1;
+            fd_set rfds;
+            FD_ZERO(&rfds);
+            FD_SET(sockfd, &rfds);
+            struct timeval tv = { .tv_sec = 0, .tv_usec = 50000 };
+            int sel = select(sockfd + 1, &rfds, NULL, NULL, &tv);
+            if (sel == 0) return 0; // Idle timeout (normal!)
+            if (sel < 0) return -1;
+        }
         int n = esp_tls_conn_read(w->tls, (char *)buf, len);
-        if (n == ESP_TLS_ERR_SSL_WANT_READ || n == ESP_TLS_ERR_SSL_WANT_WRITE) return 0;
+        if (n == ESP_TLS_ERR_SSL_WANT_READ || n == ESP_TLS_ERR_SSL_WANT_WRITE || n == -0x6800) return 0;
         if (n < 0) {
             if (errno == EAGAIN || errno == EWOULDBLOCK) return 0;
             return -1;
         }
+        if (n == 0) return -1; // Clean TLS peer close
         return n;
     } else {
         int n = recv(w->fd, buf, len, 0);
@@ -525,21 +544,26 @@ static void run_zorin_pty_session(const deck_config_t *cfg)
                         cfg->api_token[0] ? cfg->api_token : "",
                         cfg->api_token[0] ? "\r\n" : "");
 
+    // Read HTTP Upgrade response 1 byte at a time until \r\n\r\n so we NEVER consume WebSocket frame bytes!
     bool hs_ok = false;
+    s_ws_resp[0] = '\0';
     if (ws_write_all(&link, (const uint8_t *)s_ws_req, (size_t)rlen) > 0) {
         size_t rpos = 0;
-        for (int tries = 0; tries < 50 && rpos < sizeof(s_ws_resp) - 1; tries++) {
-            int n = ws_read_some(&link, (uint8_t *)s_ws_resp + rpos, sizeof(s_ws_resp) - 1 - rpos);
+        int idle = 0;
+        while (rpos < sizeof(s_ws_resp) - 1 && idle < 100 && s_active && !s_reconnect_req) {
+            uint8_t ch = 0;
+            int n = ws_read_some(&link, &ch, 1);
             if (n < 0) break;
             if (n > 0) {
-                rpos += (size_t)n;
+                idle = 0;
+                s_ws_resp[rpos++] = (char)ch;
                 s_ws_resp[rpos] = '\0';
-                if (strstr(s_ws_resp, "\r\n\r\n")) {
+                if (rpos >= 4 && memcmp(s_ws_resp + rpos - 4, "\r\n\r\n", 4) == 0) {
                     hs_ok = (strstr(s_ws_resp, " 101 ") != NULL);
                     break;
                 }
             } else {
-                vTaskDelay(pdMS_TO_TICKS(40));
+                idle++;
             }
         }
     }
@@ -547,7 +571,9 @@ static void run_zorin_pty_session(const deck_config_t *cfg)
     if (!hs_ok) {
         if (link.is_tls) esp_tls_conn_destroy(link.tls);
         else close(link.fd);
-        set_state_msg("PTY handshake failed");
+        if (strstr(s_ws_resp, " 401 ")) set_state_msg("PTY Auth 401 (Check Token)");
+        else set_state_msg("PTY handshake failed");
+        ESP_LOGW(TAG, "PTY handshake failed: %.80s", s_ws_resp);
         for (int i = 0; i < 30 && s_active && !s_reconnect_req; i++) vTaskDelay(pdMS_TO_TICKS(100));
         return;
     }
