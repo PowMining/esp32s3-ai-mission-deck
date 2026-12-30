@@ -124,7 +124,7 @@ void mission_state_init(void)
     str_copy(s_state.date_str, sizeof(s_state.date_str), "Waiting for Server...");
     str_copy(s_state.uptime_str, sizeof(s_state.uptime_str), "0m");
     s_state.state_version = 1;
-    push_log_locked("[DECK] Zorin AI Mission Deck v3.6.0 initialized");
+    push_log_locked("[DECK] Zorin AI Mission Deck v3.7.0 initialized");
     push_log_locked("[DECK] Waiting for Zorin Bridge telemetry...");
 }
 
@@ -133,6 +133,16 @@ void mission_state_push_log(const char *line)
     if (!s_lock) return;
     xSemaphoreTake(s_lock, portMAX_DELAY);
     push_log_locked(line);
+    xSemaphoreGive(s_lock);
+}
+
+void mission_state_clear_logs(void)
+{
+    if (!s_lock) return;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_state.log_count = 0;
+    s_state.svc_log_count = 0;
+    s_state.state_version++;
     xSemaphoreGive(s_lock);
 }
 

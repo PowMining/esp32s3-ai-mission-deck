@@ -5,16 +5,18 @@
 #include "cloud_sync.h"
 #include "deck_config.h"
 #include "driver/gpio.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "mimo_usb_host.h"
 #include "mission_state.h"
+#include "remote_term.h"
 #include "ui_cockpit.h"
 #include "ui_framebuffer.h"
 #include "usb_uart_bridge.h"
-#include "usbip_server.h"
 #include "web_server.h"
 #include "wifi_portal.h"
 
@@ -22,11 +24,27 @@ static const char *TAG = "main";
 static volatile TaskHandle_t s_ui_task_hdl = NULL;
 static volatile int s_pending_boot_ev = 0;
 
+void deck_clear_caches(bool include_uart)
+{
+    mission_state_clear_logs();
+    web_server_clear_sessions();
+    if (include_uart) {
+        usb_uart_clear_log();
+        remote_term_clear();
+    }
+    size_t int_free = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    size_t ps_free  = heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    ESP_LOGI(TAG, "Clear cache (%s): int_free=%u KB, psram_free=%u KB",
+             include_uart ? "FULL" : "SOFT",
+             (unsigned)(int_free / 1024),
+             (unsigned)(ps_free / 1024));
+}
+
 // Onboard BOOT button (GPIO 0, active LOW):
 // Runs on Core 0 with zero NVS/HTTP calls (only posts atomic event to 8KB ui_display_task!).
-// - Short click (<1.8s): switch tab (or wake screen)
-// - Hold 1.8s (fires immediately!): toggle Mode (UART+IP <-> USB/IP)
-// - Hold 5.5s (fires immediately!): revert 2s toggle & force Web: ON for OTA / Settings
+// - Short click (40ms..1.5s): switch tab (or wake screen)
+// - Hold 5.0s (fires immediately!): force Web: ON
+// - Hold 10.0s (fires immediately!): force Wi-Fi AP Mode ON + Web: ON
 static void boot_btn_task(void *arg)
 {
     (void)arg;
@@ -40,8 +58,8 @@ static void boot_btn_task(void *arg)
     gpio_config(&io);
 
     bool pressed = false;
-    bool fired_2s = false;
-    bool fired_6s = false;
+    bool fired_5s = false;
+    bool fired_10s = false;
     int64_t down_ms = 0;
 
     for (;;) {
@@ -50,21 +68,21 @@ static void boot_btn_task(void *arg)
 
         if (low && !pressed) {
             pressed = true;
-            fired_2s = false;
-            fired_6s = false;
+            fired_5s = false;
+            fired_10s = false;
             down_ms = now;
-        } else if (low && pressed && !fired_2s && (now - down_ms) >= 1800) {
-            fired_2s = true;
-            s_pending_boot_ev = 2; // Fires immediately at 1.8s -> Toggle Mode!
+        } else if (low && pressed && !fired_5s && (now - down_ms) >= 5000) {
+            fired_5s = true;
+            s_pending_boot_ev = 2; // Hold 5s -> Web: ON
             if (s_ui_task_hdl) xTaskNotifyGive((TaskHandle_t)s_ui_task_hdl);
-        } else if (low && pressed && !fired_6s && (now - down_ms) >= 5500) {
-            fired_6s = true;
-            s_pending_boot_ev = 3; // Fires immediately at 5.5s -> Web: ON!
+        } else if (low && pressed && !fired_10s && (now - down_ms) >= 10000) {
+            fired_10s = true;
+            s_pending_boot_ev = 3; // Hold 10s -> AP Mode ON + Web: ON
             if (s_ui_task_hdl) xTaskNotifyGive((TaskHandle_t)s_ui_task_hdl);
         } else if (!low && pressed) {
             int64_t held = now - down_ms;
             pressed = false;
-            if (!fired_2s && !fired_6s && held >= 40) {
+            if (!fired_5s && !fired_10s && held >= 40 && held <= 1500) {
                 s_pending_boot_ev = 1; // Short click -> Switch Tab / Wake
                 if (s_ui_task_hdl) xTaskNotifyGive((TaskHandle_t)s_ui_task_hdl);
             }
@@ -81,13 +99,15 @@ static void ui_display_task(void *arg)
 
     uint32_t last_ver = 0;
     uint32_t last_uart_ver = 0;
+    uint32_t last_rterm_ver = 0;
     bool was_connected = false;
     bool was_dimmed = false;
-    bool was_hub_extra = false;
+    bool term_session_armed = false;
     int no_mimo_ticks = 0;
-    int no_touch_ticks = 0;
     int mimo_on_ticks = 0;
     int tick = 0;
+    int64_t last_wdog_ms = 0;
+    int64_t last_soft_clean_ms = 0;
 
     for (;;) {
         bool touched = false;
@@ -111,51 +131,24 @@ static void ui_display_task(void *arg)
         mimo_usb_status_t ms = {0};
         mimo_usb_get_status(&ms);
         bool just_plugged = ms.display_connected && !was_connected;
+        bool just_unplugged = !ms.display_connected && was_connected;
         was_connected = ms.display_connected;
 
-        // Auto-stop Web Server 15s after Mimo display connects (saves ~12 KB internal DRAM),
-        // unless user manually toggled Web: ON in Settings. Auto-restart if display disconnects.
+        // Smooth Plug/Unplug State Machine (HW_MODE_DISPLAY <-> HW_MODE_HEADLESS)
         if (ms.display_connected) {
+            no_mimo_ticks = 0;
             if (mimo_on_ticks < 120) mimo_on_ticks++;
+            // Auto-stop Web Server 15s after Mimo display connects unless user forced Web: ON
             if (mimo_on_ticks >= 100 && !ui_cockpit_web_forced() && web_server_is_running()) {
                 web_server_stop();
             }
-        } else {
-            mimo_on_ticks = 0;
-            if (!web_server_is_running()) {
-                web_server_start();
+            // Activate remote_term once user opens the Term tab, keep alive while switching tabs
+            if (ui_cockpit_is_term_tab()) {
+                term_session_armed = true;
             }
-        }
+            remote_term_set_active(term_session_armed);
 
-        // Auto Hub-Mode detection:
-        // - If Touch is connected (direct cable without Hub) -> always restore normal UI with Bottom Dock.
-        // - If Display is connected WITHOUT Touch for >3.5s (plugged through USB Hub!) ->
-        //   automatically switch to Full-Screen UART Console (hides Bottom Dock for +56px height!).
-        if (ms.touch_connected) {
-            no_touch_ticks = 0;
-            was_hub_extra = false;
-            if (ui_cockpit_is_uart_fullscreen()) {
-                ui_cockpit_set_hub_uart_fullscreen(false);
-                touched = true;
-            }
-        } else if (ms.display_connected) {
-            if (no_touch_ticks < 60) no_touch_ticks++;
-            if (no_touch_ticks >= 24 && !was_hub_extra) {
-                was_hub_extra = true;
-                ui_cockpit_set_hub_uart_fullscreen(true);
-                touched = true;
-            }
-        } else {
-            no_touch_ticks = 0;
-            was_hub_extra = false;
-        }
-
-        // Automatic Dual-Role BLE Switcher (saves RAM & zero unnecessary BLE scanning):
-        // - Display CONNECTED + BLE KB: ON  -> BLE HID Host (Keyboard/Mouse input)
-        // - Display CONNECTED + BLE KB: OFF -> BLE OFF (0% scanning, 100% Wi-Fi/Display priority!)
-        // - Display DISCONNECTED (>4s, headless) -> BLE Peripheral Battery (0x180F phone widget)
-        if (ms.display_connected) {
-            no_mimo_ticks = 0;
+            // BLE in Display Mode: HID Host if enabled, else OFF (0% scanning overhead)
             deck_config_t bcfg;
             deck_config_get(&bcfg);
             if (bcfg.ble_enabled) {
@@ -167,10 +160,35 @@ static void ui_display_task(void *arg)
                 ble_set_auto_mode(BLE_MODE_OFF);
             }
         } else {
+            mimo_on_ticks = 0;
+            if (just_unplugged || no_mimo_ticks == 20) {
+                // Unplugged -> cleanly tear down remote terminal sockets & free RAM
+                term_session_armed = false;
+                remote_term_set_active(false);
+            }
+            if (!web_server_is_running()) {
+                web_server_start();
+            }
             if (no_mimo_ticks < 30) no_mimo_ticks++;
-            if (no_mimo_ticks >= 27) {
+            if (no_mimo_ticks >= 24) {
+                // Headless >3.5s -> enable BLE 3S Battery widget (0x180F)
                 ble_set_auto_mode(BLE_MODE_PERIPH_BATT);
             }
+        }
+
+        // Anti-Crash Heap Watchdog (every 5s) + Periodic 15-min Soft Cache Clean
+        int64_t now_ms = esp_timer_get_time() / 1000;
+        if (now_ms - last_wdog_ms >= 5000) {
+            last_wdog_ms = now_ms;
+            size_t int_free = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+            if (int_free < 14336) {
+                ESP_LOGW(TAG, "Low internal DRAM (%u B < 14 KB) -> auto clear cache!", (unsigned)int_free);
+                deck_clear_caches(false);
+            }
+        }
+        if (now_ms - last_soft_clean_ms >= 900000LL) {
+            last_soft_clean_ms = now_ms;
+            deck_clear_caches(false);
         }
 
         bool dim_before = ui_cockpit_is_dimmed();
@@ -178,11 +196,13 @@ static void ui_display_task(void *arg)
 
         uint32_t ver = mission_state_get_version();
         uint32_t uver = usb_uart_get_log_version();
-        if (touched || ver != last_ver || uver != last_uart_ver || just_plugged || just_woke || (tick % 8 == 0)) {
+        uint32_t rver = remote_term_get_version();
+        if (touched || ver != last_ver || uver != last_uart_ver || rver != last_rterm_ver ||
+            just_plugged || just_woke || (tick % 8 == 0)) {
             last_ver = ver;
             last_uart_ver = uver;
+            last_rterm_ver = rver;
             ui_cockpit_render();
-            // Also detect auto-wake triggered inside ui_cockpit_render() (e.g., incoming approval popup)
             bool dim_after = ui_cockpit_is_dimmed();
             if (dim_before && !dim_after) {
                 just_woke = true;
@@ -202,7 +222,8 @@ static void ui_display_task(void *arg)
 
 void app_main(void)
 {
-    ESP_LOGI(TAG, "=== ESP32-S3 Zorin AI Mission Deck %s ===", DECK_FW_VERSION);
+    ESP_LOGI(TAG, "=== ESP32-S3 Zorin AI Mission Deck %s (reset=%d) ===",
+             DECK_FW_VERSION, (int)esp_reset_reason());
 
     ESP_ERROR_CHECK(wifi_portal_start());
     deck_config_init();
@@ -214,14 +235,14 @@ void app_main(void)
 
     // Start USB Host FIRST on Core 1 so Mimo 720-S DMA & interrupts initialize cleanly
     ESP_ERROR_CHECK(usb_uart_bridge_start());
-    ESP_ERROR_CHECK(usbip_server_start());
+    ESP_ERROR_CHECK(remote_term_start());
     ESP_ERROR_CHECK(mimo_usb_host_start());
     ESP_ERROR_CHECK(web_server_start());
     ESP_ERROR_CHECK(cloud_sync_start());
 
-    // Start 3S ADC monitor (GPIO 4) & NimBLE Battery Service (0x180F)
+    // Start 3S ADC monitor (GPIO 2) & NimBLE Battery/HID Service
     if (ble_battery_start() != ESP_OK) {
-        ESP_LOGW(TAG, "BLE Battery Service failed to start (continuing without BLE)");
+        ESP_LOGW(TAG, "BLE Service failed to start (continuing without BLE)");
     }
     if (battery_mon_start() != ESP_OK) {
         ESP_LOGW(TAG, "Battery ADC monitor failed to start");

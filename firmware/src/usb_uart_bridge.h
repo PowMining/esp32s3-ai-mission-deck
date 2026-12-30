@@ -7,7 +7,7 @@
 #include "esp_err.h"
 #include "usb/usb_host.h"
 
-#define UART_LOG_MAX_LINES   128
+#define UART_LOG_MAX_LINES   256
 #define UART_LOG_LINE_LEN    112
 #define UART_TCP_PORT        2323
 
@@ -46,6 +46,7 @@ void usb_uart_clear_log(void);
 void usb_uart_set_paused(bool paused);
 bool usb_uart_is_paused(void);
 void usb_uart_send_line(const char *line);
+void usb_uart_send_raw(const uint8_t *data, size_t len);
 uint32_t usb_uart_get_log_version(void);
 int usb_uart_copy_recent_lines(char dst[][UART_LOG_LINE_LEN], int max_lines);
 void usb_uart_get_status(usb_uart_status_t *out);

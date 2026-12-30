@@ -21,7 +21,7 @@ import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -95,6 +95,147 @@ function usbipTunnelSend(typeByte, payloadBuf) {
     ? Buffer.concat([Buffer.from([typeByte]), payloadBuf])
     : Buffer.from([typeByte]);
   return wsSendFrame(usbipWsSock, 0x02, pkt);
+}
+
+// Interactive Zorin PTY Shell over WebSocket (/ws/terminal) for ESP32-S3 Mission Deck v3.7.0+
+const PTY_HELPER_PY = `
+import os, pty, select, sys, struct, fcntl, termios, signal
+m, s = pty.openpty()
+fcntl.ioctl(s, termios.TIOCSWINSZ, struct.pack('HHHH', 20, 88, 0, 0))
+pid = os.fork()
+if pid == 0:
+    os.setsid()
+    fcntl.ioctl(s, termios.TIOCSCTTY, 0)
+    os.dup2(s, 0); os.dup2(s, 1); os.dup2(s, 2)
+    os.close(m); os.close(s)
+    os.execvp('/bin/bash', ['/bin/bash', '-i'])
+os.close(s)
+try:
+    while True:
+        r, _, _ = select.select([m, 0], [], [], 1.0)
+        if m in r:
+            try:
+                d = os.read(m, 4096)
+                if not d: break
+                os.write(1, d)
+            except OSError:
+                break
+        if 0 in r:
+            d = os.read(0, 4096)
+            if not d: break
+            os.write(m, d)
+finally:
+    try: os.kill(pid, signal.SIGHUP)
+    except Exception: pass
+`;
+
+function handleTerminalWsUpgrade(req, socket, head) {
+  if (req.headers['cf-connecting-ip'] && CFG.apiToken) {
+    const auth = String(req.headers.authorization || '');
+    if (auth !== `Bearer ${CFG.apiToken}`) {
+      socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+  }
+  const key = req.headers['sec-websocket-key'];
+  if (!key) {
+    socket.write('HTTP/1.1 400 Bad Request\r\n\r\n');
+    socket.destroy();
+    return;
+  }
+  const accept = crypto
+    .createHash('sha1')
+    .update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11')
+    .digest('base64');
+  socket.write(
+    'HTTP/1.1 101 Switching Protocols\r\n' +
+    'Upgrade: websocket\r\n' +
+    'Connection: Upgrade\r\n' +
+    `Sec-WebSocket-Accept: ${accept}\r\n\r\n`
+  );
+  socket.setNoDelay(true);
+  console.log('[TERM] Remote Zorin PTY session opened');
+
+  const ptyProc = spawn('python3', ['-u', '-c', PTY_HELPER_PY], {
+    cwd: os.homedir(),
+    env: {
+      ...process.env,
+      TERM: 'dumb',
+      COLUMNS: '88',
+      LINES: '20',
+      LANG: 'C.UTF-8',
+    },
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+
+  const pingTimer = setInterval(() => {
+    if (!socket.destroyed) wsSendFrame(socket, 0x09, Buffer.from('t'));
+  }, 15000);
+
+  let cleaned = false;
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    clearInterval(pingTimer);
+    try { ptyProc.kill('SIGHUP'); } catch {}
+    try { if (!socket.destroyed) socket.destroy(); } catch {}
+    console.log('[TERM] Remote Zorin PTY session closed');
+  };
+
+  ptyProc.stdout.on('data', (chunk) => {
+    if (!socket.destroyed) wsSendFrame(socket, 0x02, chunk);
+  });
+  ptyProc.stderr.on('data', (chunk) => {
+    if (!socket.destroyed) wsSendFrame(socket, 0x02, chunk);
+  });
+  ptyProc.on('exit', cleanup);
+
+  let wsBuf = head && head.length ? Buffer.from(head) : Buffer.alloc(0);
+  const processBuf = () => {
+    while (wsBuf.length >= 2) {
+      const b0 = wsBuf[0];
+      const b1 = wsBuf[1];
+      const opcode = b0 & 0x0F;
+      const masked = (b1 & 0x80) !== 0;
+      let plen = b1 & 0x7F;
+      let off = 2;
+      if (plen === 126) {
+        if (wsBuf.length < 4) return;
+        plen = wsBuf.readUInt16BE(2);
+        off = 4;
+      } else if (plen === 127) {
+        if (wsBuf.length < 10) return;
+        plen = Number(wsBuf.readBigUInt64BE(2));
+        off = 10;
+      }
+      const maskLen = masked ? 4 : 0;
+      if (wsBuf.length < off + maskLen + plen) return;
+      const payload = Buffer.alloc(plen);
+      if (masked) {
+        const mask = wsBuf.subarray(off, off + 4);
+        const raw = wsBuf.subarray(off + 4, off + 4 + plen);
+        for (let i = 0; i < plen; i++) payload[i] = raw[i] ^ mask[i & 3];
+      } else {
+        wsBuf.copy(payload, 0, off, off + plen);
+      }
+      wsBuf = wsBuf.subarray(off + maskLen + plen);
+
+      if (opcode === 0x08) { cleanup(); return; }
+      if (opcode === 0x09) { wsSendFrame(socket, 0x0A, payload); continue; }
+      if ((opcode === 0x01 || opcode === 0x02) && payload.length > 0) {
+        try { ptyProc.stdin.write(payload); } catch {}
+      }
+    }
+  };
+
+  socket.on('data', (chunk) => {
+    wsBuf = Buffer.concat([wsBuf, chunk]);
+    processBuf();
+  });
+  socket.on('close', cleanup);
+  socket.on('error', cleanup);
+  if (wsBuf.length) processBuf();
 }
 
 function handleUsbipWsUpgrade(req, socket, head) {
@@ -1132,7 +1273,10 @@ function startHookServer() {
     }));
   });
   srv.on('upgrade', (req, socket, head) => {
-    if ((req.url || '').startsWith('/ws/usbip')) {
+    const u = req.url || '';
+    if (u.startsWith('/ws/terminal')) {
+      handleTerminalWsUpgrade(req, socket, head);
+    } else if (u.startsWith('/ws/usbip')) {
       handleUsbipWsUpgrade(req, socket, head);
     } else {
       socket.destroy();

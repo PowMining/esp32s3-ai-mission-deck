@@ -108,9 +108,11 @@ static void configure_uart_chip(uint32_t baud)
         send_ctrl(0x41, 0x07, 0x0303, s_intf, NULL, 0); // DTR/RTS on
     } else if (s_chip == UART_CHIP_CH34X) {
         send_ctrl(0x40, 0xA1, 0x0000, 0x0000, NULL, 0); // SERIAL_INIT
-        // CH340 baudrate divisor (standard 115200 / 9600 / 921600)
+        // CH340 baudrate divisor (standard 9600 / 57600 / 115200 / 460800 / 921600)
         uint16_t wval = 0x1312, widx = 0xCC03; // 115200 default
         if (baud == 9600)        { wval = 0x1312; widx = 0xB202; }
+        else if (baud == 57600)  { wval = 0x1312; widx = 0x9803; }
+        else if (baud == 460800) { wval = 0x1312; widx = 0xF306; }
         else if (baud == 921600) { wval = 0x1312; widx = 0xF307; }
         send_ctrl(0x40, 0x9A, wval, widx, NULL, 0);
         send_ctrl(0x40, 0x9A, 0x2518, 0x00C3, NULL, 0); // 8N1
@@ -216,6 +218,19 @@ static void usb_uart_tx(const uint8_t *data, size_t len)
     s_tx_xfer->timeout_ms = 500;
     if (usb_host_transfer_submit(s_tx_xfer) == ESP_OK) {
         s_tx_bytes += (uint32_t)len;
+    }
+}
+
+void usb_uart_send_raw(const uint8_t *data, size_t len)
+{
+    if (!data || len == 0) return;
+    size_t off = 0;
+    while (off < len) {
+        size_t chunk = len - off;
+        if (chunk > 64) chunk = 64;
+        usb_uart_tx(data + off, chunk);
+        off += chunk;
+        if (off < len) vTaskDelay(pdMS_TO_TICKS(5));
     }
 }
 

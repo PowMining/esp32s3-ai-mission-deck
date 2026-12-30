@@ -42,7 +42,9 @@ static void set_defaults(deck_config_t *c)
     c->batt_scale = 11.2820f; // Calibrated 100k + 10k divider on GPIO 2 (12.40V / 12.09V * 11.0)
     c->ble_enabled = false;   // Default OFF: 100% display priority, 1-tap toggle in Settings
     c->sleep_min = 10;        // Default 10 min auto-sleep to save 3S battery
-    c->usbip_force = false;   // Default UART console on Mimo + TCP :2323 (non-UART auto USB/IP)
+    c->term_mode = 0;         // 0=Flasher Box TCP:2323, 1=Zorin PTY Shell
+    snprintf(c->flasher_ip, sizeof(c->flasher_ip), "%s", "");
+    snprintf(c->web_pass, sizeof(c->web_pass), "%s", "admin123");
 }
 
 static void trim_trailing_slash(char *s)
@@ -69,7 +71,7 @@ void deck_config_init(void)
         if (nvs_get_u8(h, "t_flip_y", &u8) == ESP_OK) s_cfg.touch_flip_y = (u8 != 0);
         if (nvs_get_u8(h, "t_swap_xy", &u8) == ESP_OK) s_cfg.touch_swap_xy = (u8 != 0);
         if (nvs_get_u8(h, "ble_en", &u8) == ESP_OK) s_cfg.ble_enabled = (u8 != 0);
-        if (nvs_get_u8(h, "usbip_f", &u8) == ESP_OK) s_cfg.usbip_force = (u8 != 0);
+        if (nvs_get_u8(h, "term_mode", &u8) == ESP_OK && u8 <= 1) s_cfg.term_mode = u8;
         if (nvs_get_u8(h, "sleep_m", &u8) == ESP_OK &&
             (u8 == 0 || u8 == 5 || u8 == 10 || u8 == 30)) {
             s_cfg.sleep_min = u8;
@@ -113,6 +115,14 @@ void deck_config_init(void)
         nvs_get_str(h, "srv_label", s_cfg.server_label, &l);
         if (!s_cfg.server_label[0]) snprintf(s_cfg.server_label, sizeof(s_cfg.server_label), "Zorin Server");
 
+        l = sizeof(s_cfg.flasher_ip);
+        nvs_get_str(h, "flash_ip", s_cfg.flasher_ip, &l);
+
+        l = sizeof(s_cfg.web_pass);
+        if (nvs_get_str(h, "web_pass", s_cfg.web_pass, &l) != ESP_OK || !s_cfg.web_pass[0]) {
+            snprintf(s_cfg.web_pass, sizeof(s_cfg.web_pass), "%s", "admin123");
+        }
+
         nvs_close(h);
     }
 
@@ -146,7 +156,9 @@ esp_err_t deck_config_save(const deck_config_t *cfg)
     if (s_cfg.brightness_pct < 10) s_cfg.brightness_pct = 10;
     if (s_cfg.brightness_pct > 100) s_cfg.brightness_pct = 100;
     if (s_cfg.ui_font > 3) s_cfg.ui_font = 0;
-    if (s_cfg.batt_scale < 1.0f || s_cfg.batt_scale > 25.0f) s_cfg.batt_scale = 11.0000f;
+    if (s_cfg.term_mode > 1) s_cfg.term_mode = 0;
+    if (!s_cfg.web_pass[0]) snprintf(s_cfg.web_pass, sizeof(s_cfg.web_pass), "%s", "admin123");
+    if (s_cfg.batt_scale < 1.0f || s_cfg.batt_scale > 25.0f) s_cfg.batt_scale = 11.2820f;
     if (s_cfg.sleep_min != 0 && s_cfg.sleep_min != 5 && s_cfg.sleep_min != 10 && s_cfg.sleep_min != 30) {
         s_cfg.sleep_min = 10;
     }
@@ -162,7 +174,7 @@ esp_err_t deck_config_save(const deck_config_t *cfg)
         nvs_set_u8(h, "t_flip_y", s_cfg.touch_flip_y ? 1 : 0);
         nvs_set_u8(h, "t_swap_xy", s_cfg.touch_swap_xy ? 1 : 0);
         nvs_set_u8(h, "ble_en", s_cfg.ble_enabled ? 1 : 0);
-        nvs_set_u8(h, "usbip_f", s_cfg.usbip_force ? 1 : 0);
+        nvs_set_u8(h, "term_mode", s_cfg.term_mode);
         nvs_set_u8(h, "sleep_m", s_cfg.sleep_min);
         nvs_set_u32(h, "poll_ms", s_cfg.poll_ms);
         nvs_set_blob(h, "t_cal6", s_cfg.touch_cal, sizeof(s_cfg.touch_cal));
@@ -172,6 +184,8 @@ esp_err_t deck_config_save(const deck_config_t *cfg)
         nvs_set_str(h, "device_id", s_cfg.device_id);
         nvs_set_str(h, "api_token", s_cfg.api_token);
         nvs_set_str(h, "srv_label", s_cfg.server_label);
+        nvs_set_str(h, "flash_ip", s_cfg.flasher_ip);
+        nvs_set_str(h, "web_pass", s_cfg.web_pass);
         err = nvs_commit(h);
         nvs_close(h);
     }
@@ -209,7 +223,9 @@ int deck_config_to_json(char *buf, size_t max_len, bool mask_token)
     }
     cJSON_AddNumberToObject(root, "batt_scale", c.batt_scale);
     cJSON_AddBoolToObject(root, "ble_enabled", c.ble_enabled);
-    cJSON_AddBoolToObject(root, "usbip_force", c.usbip_force);
+    cJSON_AddNumberToObject(root, "term_mode", c.term_mode);
+    cJSON_AddStringToObject(root, "flasher_ip", c.flasher_ip);
+    cJSON_AddBoolToObject(root, "has_web_pass", c.web_pass[0] != '\0');
     cJSON_AddNumberToObject(root, "sleep_min", c.sleep_min);
     cJSON_AddBoolToObject(root, "has_token", c.api_token[0] != '\0');
     if (!mask_token) {

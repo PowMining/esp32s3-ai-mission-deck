@@ -110,6 +110,7 @@ void mission_state_get_snapshot(mission_snapshot_t *out);
 uint32_t mission_state_get_version(void);
 bool mission_state_apply_telemetry_json(const char *json_str, char *err_buf, size_t err_len);
 void mission_state_push_log(const char *line);
+void mission_state_clear_logs(void);
 
 uint32_t mission_state_enqueue_action(const char *agent_id,
                                       const char *source,

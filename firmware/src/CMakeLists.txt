@@ -10,7 +10,7 @@ idf_component_register(
         "ui_cockpit.c"
         "mimo_usb_host.c"
         "usb_uart_bridge.c"
-        "usbip_server.c"
+        "remote_term.c"
         "battery_mon.c"
         "ble_battery.c"
     INCLUDE_DIRS "."

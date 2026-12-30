@@ -42,6 +42,7 @@ static wifi_cred_t s_saved[WIFI_MAX_SAVED];
 static int s_saved_count;
 static volatile bool s_sta_connected;
 static volatile bool s_ap_enabled = true;
+static volatile bool s_ap_forced = false;
 static volatile bool s_busy_connect;
 static volatile bool s_scanning;
 static int s_last_reason;
@@ -65,6 +66,20 @@ static void apply_ap_mode(bool enable)
         s_ap_enabled = false;
         ESP_LOGI(TAG, "STA online -> SoftAP disabled to save RF & RAM");
     }
+}
+
+void wifi_portal_force_ap_on(void)
+{
+    if (!s_lock) return;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_ap_forced = true;
+    apply_ap_mode(true);
+    xSemaphoreGive(s_lock);
+}
+
+bool wifi_portal_is_ap_enabled(void)
+{
+    return s_ap_enabled;
 }
 
 void wifi_portal_set_ble_coex(bool ble_active)
@@ -235,10 +250,10 @@ static void wifi_roam_task(void *arg)
     vTaskDelay(pdMS_TO_TICKS(600));
 
     for (;;) {
-        if (s_sta_connected && s_ap_enabled && !s_busy_connect) {
+        if (s_sta_connected && s_ap_enabled && !s_ap_forced && !s_busy_connect) {
             // Turn off SoftAP once STA has IP to free RF & RAM for Mimo 720-S
             vTaskDelay(pdMS_TO_TICKS(1500));
-            if (s_sta_connected && s_ap_enabled) {
+            if (s_sta_connected && s_ap_enabled && !s_ap_forced) {
                 xSemaphoreTake(s_lock, portMAX_DELAY);
                 apply_ap_mode(false);
                 xSemaphoreGive(s_lock);

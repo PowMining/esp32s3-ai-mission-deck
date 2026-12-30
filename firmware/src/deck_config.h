@@ -6,7 +6,7 @@
 
 #include "esp_err.h"
 
-#define DECK_FW_VERSION "v3.6.0"
+#define DECK_FW_VERSION "v3.7.0"
 
 typedef struct {
     bool cloud_mode;          // true = Cloudflare Relay HTTPS, false = Local LAN Direct
@@ -26,7 +26,9 @@ typedef struct {
     float batt_scale;         // 3S1P divider ratio (100k+10k)/10k = 11.0000 default
     bool ble_enabled;         // User toggle for BLE Battery Service (default false for max display speed)
     uint8_t sleep_min;        // Auto-sleep timeout in minutes: 0=Never, 5, 10, 30
-    bool usbip_force;         // true = export UART devices via USB/IP :3240 instead of local UART console
+    uint8_t term_mode;        // 0=Flasher Box TCP:2323, 1=Zorin PTY WebSocket
+    char flasher_ip[32];      // IP of ESP32-S3 Wi-Fi Flasher Box (empty until user sets)
+    char web_pass[32];        // Web dashboard password (default "admin123")
 } deck_config_t;
 
 void deck_config_init(void);
@@ -34,3 +36,4 @@ void deck_config_get(deck_config_t *out);
 esp_err_t deck_config_save(const deck_config_t *cfg);
 esp_err_t deck_config_reset(void);
 int deck_config_to_json(char *buf, size_t max_len, bool mask_token);
+void deck_clear_caches(bool include_uart);

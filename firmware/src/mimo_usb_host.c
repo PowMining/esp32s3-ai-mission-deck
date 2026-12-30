@@ -17,7 +17,6 @@
 #include "ui_framebuffer.h"
 #include "usb/usb_host.h"
 #include "usb_uart_bridge.h"
-#include "usbip_server.h"
 
 static const char *TAG = "mimo_usb";
 
@@ -605,27 +604,18 @@ static void inspect_and_attach_device(uint8_t dev_addr)
             return;
         }
     } else if (dd->bDeviceClass != 0x09) {
-        // Extra USB device plugged into USB Hub (ignore USB Hubs class 0x09)
-        deck_config_t dcfg;
-        deck_config_get(&dcfg);
-
+        // Direct USB-UART device (Headless Serial Monitor Pro mode — USB/IP removed in v3.7.0)
         uart_chip_type_t uchip = UART_CHIP_NONE;
         uint8_t uintf = 0, uin = 0, uout = 0;
         uint16_t umps = 64;
         bool is_uart = usb_uart_is_supported_device(dd, cfg, &uchip, &uintf, &uin, &uout, &umps);
 
-        if (is_uart && !dcfg.usbip_force) {
+        if (is_uart) {
             if (usb_uart_attach(s_client, dev, dd->idVendor, dd->idProduct, uchip, uintf, uin, uout, umps) == ESP_OK) {
-                ESP_LOGI(TAG, "Attached USB-UART device VID=0x%04X PID=0x%04X (Mimo Console + TCP :2323)",
+                ESP_LOGI(TAG, "Attached local USB-UART device VID=0x%04X PID=0x%04X (Web Serial + TCP :2323)",
                          dd->idVendor, dd->idProduct);
                 return;
             }
-        }
-        // Generic USB device (USB Token, SmartCard, iPhone, HID, or UART in USB/IP mode) -> USB/IP :3240
-        if (usbip_attach_device(s_client, dev, dev_addr, dd, cfg) == ESP_OK) {
-            ESP_LOGI(TAG, "Exported USB device VID=0x%04X PID=0x%04X on USB/IP :3240",
-                     dd->idVendor, dd->idProduct);
-            return;
         }
     }
 
@@ -665,8 +655,6 @@ static void client_event_cb(const usb_host_client_event_msg_t *msg, void *arg)
             ESP_LOGW(TAG, "Mimo 720s Touch disconnected");
         } else if (usb_uart_owns_device(msg->dev_gone.dev_hdl)) {
             usb_uart_detach(msg->dev_gone.dev_hdl);
-        } else if (usbip_owns_device(msg->dev_gone.dev_hdl)) {
-            usbip_detach_device(msg->dev_gone.dev_hdl);
         }
     }
 }

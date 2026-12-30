@@ -7,13 +7,14 @@
 #include "ble_battery.h"
 #include "cloud_sync.h"
 #include "deck_config.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "mimo_usb_host.h"
 #include "mission_state.h"
+#include "remote_term.h"
 #include "ui_framebuffer.h"
 #include "usb_uart_bridge.h"
-#include "usbip_server.h"
 #include "web_server.h"
 #include "wifi_portal.h"
 
@@ -23,21 +24,21 @@ static ui_tab_t s_tab = UI_TAB_OVERVIEW;
 static bool s_dimmed = false;
 static bool s_font_menu_open = false;
 static bool s_web_forced = false;
-static bool s_uart_fullscreen = false;
+static bool s_term_hide_dock = false;
+static bool s_ip_modal_open = false;
+static char s_ip_edit[32] = {0};
 static volatile bool s_force_full_redraw = false;
-static bool s_mode_toggled_before_6s = false;
 static int s_selected_svc = -1;
 static int64_t s_last_activity_ms = 0;
-static char s_boot_toast[64] = {0};
+static char s_boot_toast[80] = {0};
 static int64_t s_boot_toast_until_ms = 0;
-static char s_uart_cmd[64] = {0};
 static int s_mouse_x = UI_WIDTH / 2;
 static int s_mouse_y = UI_HEIGHT / 2;
 static uint8_t s_mouse_prev_btn = 0;
 static int64_t s_mouse_active_until_ms = 0;
 static mission_snapshot_t s_render_snap;
 static mission_snapshot_t s_touch_snap;
-static char s_uart_vis[20][UART_LOG_LINE_LEN];
+static char s_term_vis[20][REMOTE_TERM_LINE_LEN];
 
 static bool hit(int tx, int ty, int x, int y, int w, int h)
 {
@@ -97,9 +98,9 @@ bool ui_cockpit_web_forced(void)
     return s_web_forced;
 }
 
-bool ui_cockpit_is_uart_fullscreen(void)
+bool ui_cockpit_is_term_tab(void)
 {
-    return s_uart_fullscreen;
+    return (s_tab == UI_TAB_UART);
 }
 
 bool ui_cockpit_consume_full_redraw(void)
@@ -113,25 +114,6 @@ static void show_boot_toast(const char *msg, int dur_ms)
 {
     snprintf(s_boot_toast, sizeof(s_boot_toast), "%s", msg ? msg : "");
     s_boot_toast_until_ms = (esp_timer_get_time() / 1000) + dur_ms;
-}
-
-void ui_cockpit_set_hub_uart_fullscreen(bool enable)
-{
-    if (s_uart_fullscreen == enable) return;
-    s_uart_fullscreen = enable;
-    if (enable) {
-        s_tab = UI_TAB_UART;
-        s_selected_svc = -1;
-        s_font_menu_open = false;
-        s_dimmed = false;
-        mimo_usb_set_blank(false);
-        s_force_full_redraw = true;
-        show_boot_toast("HUB MODE: Full-Screen UART (BOOT: Click/2s/6s)", 4000);
-        ESP_LOGI(TAG, "Entered Full-Screen Hub UART mode (Bottom Dock hidden)");
-    } else {
-        s_force_full_redraw = true;
-        ESP_LOGI(TAG, "Exited Full-Screen Hub UART mode (Normal UI restored)");
-    }
 }
 
 void ui_cockpit_handle_boot_btn(int event_type)
@@ -148,28 +130,14 @@ void ui_cockpit_handle_boot_btn(int event_type)
     if (event_type == 1) {
         s_selected_svc = -1;
         s_font_menu_open = false;
+        s_ip_modal_open = false;
         s_tab = (ui_tab_t)(((int)s_tab + 1) % 5);
-        static const char *TNAME[5] = {"Overview", "Agents", "Services", "UART Console", "Settings"};
+        static const char *TNAME[5] = {"Overview", "Agents", "Services", "Terminal", "Settings"};
         char msg[48];
         snprintf(msg, sizeof(msg), "BOOT -> Tab: %s", TNAME[(int)s_tab]);
         show_boot_toast(msg, 1800);
         ESP_LOGI(TAG, "BOOT short click -> tab %s", TNAME[(int)s_tab]);
     } else if (event_type == 2) {
-        deck_config_t cfg;
-        deck_config_get(&cfg);
-        cfg.usbip_force = !cfg.usbip_force;
-        deck_config_save(&cfg);
-        s_mode_toggled_before_6s = true;
-        show_boot_toast(cfg.usbip_force ? "BOOT 2s -> Mode: USB/IP" : "BOOT 2s -> Mode: UART+IP", 3000);
-        ESP_LOGI(TAG, "BOOT 2s hold -> usbip_force=%d", (int)cfg.usbip_force);
-    } else if (event_type == 3) {
-        if (s_mode_toggled_before_6s) {
-            s_mode_toggled_before_6s = false;
-            deck_config_t cfg;
-            deck_config_get(&cfg);
-            cfg.usbip_force = !cfg.usbip_force;
-            deck_config_save(&cfg);
-        }
         s_web_forced = true;
         if (!web_server_is_running()) {
             web_server_start();
@@ -177,9 +145,21 @@ void ui_cockpit_handle_boot_btn(int event_type)
         wifi_portal_status_t w;
         wifi_portal_get_status(&w);
         char msg[64];
-        snprintf(msg, sizeof(msg), "BOOT 6s -> Web: ON (%s)", w.sta_connected ? w.sta_ip : w.ap_ip);
+        snprintf(msg, sizeof(msg), "BOOT 5s -> Web: ON (%s)", w.sta_connected ? w.sta_ip : w.ap_ip);
         show_boot_toast(msg, 5000);
-        ESP_LOGI(TAG, "BOOT 6s hold -> Web Server forced ON");
+        ESP_LOGI(TAG, "BOOT 5s hold -> Web Server forced ON");
+    } else if (event_type == 3) {
+        wifi_portal_force_ap_on();
+        s_web_forced = true;
+        if (!web_server_is_running()) {
+            web_server_start();
+        }
+        wifi_portal_status_t w;
+        wifi_portal_get_status(&w);
+        char msg[80];
+        snprintf(msg, sizeof(msg), "BOOT 10s -> AP ON: %.24s (192.168.4.1)", w.ap_ssid);
+        show_boot_toast(msg, 6000);
+        ESP_LOGI(TAG, "BOOT 10s hold -> SoftAP forced ON + Web ON");
     }
 }
 
@@ -275,7 +255,7 @@ static void draw_bottom_dock(void)
     ui_fb_fill_rect(0, 422, UI_WIDTH, 58, COL_SURFACE);
     ui_fb_fill_rect(0, 422, UI_WIDTH, 1, COL_BORDER);
 
-    const char *labels[5] = {"Overview", "Agents", "Services", "UART", "Settings"};
+    const char *labels[5] = {"Overview", "Agents", "Services", "Term", "Settings"};
     const ui_icon_id_t icons[5] = {ICON_CPU, ICON_SPARKLE, ICON_SERVER, ICON_CLOUD, ICON_GEAR};
 
     for (int i = 0; i < 5; i++) {
@@ -554,109 +534,163 @@ static void draw_service_sheet(const mission_snapshot_t *snap, int idx)
                       ICON_COUNT, COL_TEXT, "Close", COL_TEXT, 2);
 }
 
-static void draw_tab_uart(const wifi_portal_status_t *wifi, const deck_config_t *cfg, bool fullscreen)
+static void draw_ip_keypad_modal(void)
 {
-    usb_uart_status_t us = {0};
-    usb_uart_get_status(&us);
-    usbip_status_t ip = {0};
-    usbip_get_status(&ip);
+    // Apple-style numeric IP keypad modal (x=210, y=62, w=380, h=356)
+    ui_fb_fill_round_rect(210, 62, 380, 356, 18, COL_SURFACE);
+    ui_fb_draw_round_rect(210, 62, 380, 356, 18, COL_BLUE);
+    ui_fb_draw_round_rect(211, 63, 378, 354, 17, COL_BLUE);
 
-    const char *my_ip = wifi->sta_connected ? wifi->sta_ip : wifi->ap_ip;
+    ui_fb_draw_text_centered(210, 72, 380, 22, "SET FLASHER BOX IP (:2323)", COL_BLUE, 1);
 
-    // Top Status Banner (y=52, h=36)
-    ui_fb_fill_round_rect(14, 52, 772, 36, 10, COL_SURFACE);
-    ui_fb_draw_round_rect(14, 52, 772, 36, 10, COL_BORDER);
+    // IP display field
+    ui_fb_fill_round_rect(228, 100, 344, 40, 10, COL_BLACK);
+    ui_fb_draw_round_rect(228, 100, 344, 40, 10, COL_BORDER);
+    char disp[40];
+    snprintf(disp, sizeof(disp), "%s_", s_ip_edit);
+    ui_fb_draw_text_centered(228, 100, 344, 40, disp, COL_TEXT, 2);
 
-    char hdr[128];
-    if (us.connected) {
-        snprintf(hdr, sizeof(hdr), "UART: %s (%04X:%04X) %lu bps  |  TCP %s:2323 %s",
-                 us.chip_name, us.vid, us.pid, (unsigned long)us.baudrate,
-                 my_ip, us.tcp_client_connected ? "[CLI]" : "");
-        ui_fb_fill_circle(28, 70, 5, COL_GREEN);
-        ui_fb_draw_text(40, 62, hdr, COL_TEXT, 1, 84);
-    } else if (ip.device_exported && ip.remote_tunnel_online) {
-        snprintf(hdr, sizeof(hdr), "USB/IP REMOTE OK  bus 1-%u (%04X:%04X)  |  Zorin: usbip attach -r 127.0.0.1 -b 1-%u",
-                 (unsigned)ip.dev_addr, ip.vid, ip.pid, (unsigned)ip.dev_addr);
-        ui_fb_fill_circle(28, 70, 5, COL_GREEN);
-        ui_fb_draw_text(40, 62, hdr, COL_GREEN, 1, 86);
-    } else if (ip.device_exported) {
-        snprintf(hdr, sizeof(hdr), "USB/IP :3240  bus 1-%u (%04X:%04X)  |  usbip attach -r %s -b 1-%u",
-                 (unsigned)ip.dev_addr, ip.vid, ip.pid, my_ip, (unsigned)ip.dev_addr);
-        ui_fb_fill_circle(28, 70, 5, ip.client_attached ? COL_GREEN : COL_BLUE);
-        ui_fb_draw_text(40, 62, hdr, COL_BLUE, 1, 86);
-    } else {
-        snprintf(hdr, sizeof(hdr), "USB Hub Ready  |  UART :2323 & USB/IP :3240 (%s)  - Plug USB device", my_ip);
-        ui_fb_fill_circle(28, 70, 5, COL_MUTED);
-        ui_fb_draw_text(40, 62, hdr, COL_MUTED, 1, 86);
+    // 4x3 Keypad: 1 2 3 / 4 5 6 / 7 8 9 / . 0 <-
+    static const char *KEYS[4][3] = {
+        {"1", "2", "3"},
+        {"4", "5", "6"},
+        {"7", "8", "9"},
+        {".", "0", "DEL"}
+    };
+    for (int r = 0; r < 4; r++) {
+        for (int c = 0; c < 3; c++) {
+            int kx = 228 + c * 118;
+            int ky = 150 + r * 52;
+            bool is_del = (r == 3 && c == 2);
+            ui_fb_draw_button(kx, ky, 108, 44, 10,
+                              is_del ? COL_ORANGE_DK : COL_SURFACE2,
+                              is_del ? COL_ORANGE : COL_BORDER,
+                              ICON_COUNT, is_del ? COL_ORANGE : COL_TEXT,
+                              KEYS[r][c], is_del ? COL_ORANGE : COL_TEXT, is_del ? 1 : 2);
+        }
     }
 
-    // Console Terminal Box: expands +56px taller (20 lines) when Bottom Dock is hidden in Hub Full-Screen Mode!
-    ble_hid_status_t hs = {0};
-    ble_hid_get_status(&hs);
-    bool show_cmd = hs.hid_connected || (s_uart_cmd[0] != '\0');
+    // Bottom Action Row: [Clear] [Cancel] [Save]
+    ui_fb_draw_button(228, 362, 108, 42, 10, COL_SURFACE2, COL_BORDER,
+                      ICON_COUNT, COL_MUTED, "Clear", COL_MUTED, 1);
+    ui_fb_draw_button(346, 362, 108, 42, 10, COL_RED_DK, COL_RED,
+                      ICON_COUNT, COL_RED, "Cancel", COL_RED, 1);
+    ui_fb_draw_button(464, 362, 108, 42, 10, COL_GREEN_DK, COL_GREEN,
+                      ICON_COUNT, COL_GREEN, "Save", COL_GREEN, 1);
+}
+
+static void draw_tab_uart(const wifi_portal_status_t *wifi, const deck_config_t *cfg, bool fullscreen)
+{
+    (void)wifi;
+    remote_term_status_t rt = {0};
+    remote_term_get_status(&rt);
+    bool is_zorin = (cfg->term_mode == 1);
+
+    // Top Control Banner (y=50, h=38)
+    ui_fb_fill_round_rect(14, 50, 772, 38, 10, COL_SURFACE);
+    ui_fb_draw_round_rect(14, 50, 772, 38, 10, COL_BORDER);
+
+    uint16_t dot_col = rt.connected ? COL_GREEN : (rt.active ? COL_ORANGE : COL_MUTED);
+    ui_fb_fill_circle(28, 69, 5, dot_col);
+
+    if (!is_zorin) {
+        // Mode 0: Flasher Box TCP :2323 (shows clickable IP box + Baud button)
+        ui_fb_draw_text(40, 61, "FLASHER", COL_BLUE, 1, 8);
+
+        // Clickable IP input box (x=114, y=54, w=232, h=30)
+        ui_fb_fill_round_rect(114, 54, 232, 30, 8, COL_BG);
+        ui_fb_draw_round_rect(114, 54, 232, 30, 8, cfg->flasher_ip[0] ? COL_BLUE : COL_ORANGE);
+        char ip_lbl[44];
+        if (cfg->flasher_ip[0]) {
+            snprintf(ip_lbl, sizeof(ip_lbl), "IP: %s", cfg->flasher_ip);
+        } else {
+            snprintf(ip_lbl, sizeof(ip_lbl), "IP: Tap to set...");
+        }
+        ui_fb_draw_text(124, 61, ip_lbl, cfg->flasher_ip[0] ? COL_TEXT : COL_ORANGE, 1, 24);
+
+        // Baud pill (x=354, y=54, w=116, h=30)
+        char b_lbl[20];
+        snprintf(b_lbl, sizeof(b_lbl), "%lu bps", (unsigned long)(rt.flasher_baud ? rt.flasher_baud : 115200));
+        ui_fb_draw_button(354, 54, 116, 30, 8, COL_SURFACE2, COL_BORDER,
+                          ICON_COUNT, COL_BLUE, b_lbl, COL_BLUE, 1);
+    } else {
+        // Mode 1: Zorin PTY Shell (Flasher IP box hidden!)
+        char zhdr[96];
+        snprintf(zhdr, sizeof(zhdr), "ZORIN SHELL (%s) - %.56s",
+                 cfg->cloud_mode ? "CLOUD" : "LAN",
+                 rt.connected ? rt.target : rt.state_msg);
+        ui_fb_draw_text(40, 61, zhdr, rt.connected ? COL_GREEN : COL_TEXT, 1, 52);
+    }
+
+    // Mode Toggle Pill (x=478, y=54, w=162, h=30)
+    ui_fb_draw_button(478, 54, 162, 30, 8,
+                      is_zorin ? COL_PURPLE_DK : COL_GREEN_DK,
+                      is_zorin ? COL_PURPLE : COL_GREEN,
+                      ICON_COUNT, is_zorin ? COL_PURPLE : COL_GREEN,
+                      is_zorin ? "Mode: Zorin PTY" : "Mode: Flasher",
+                      is_zorin ? COL_PURPLE : COL_GREEN, 1);
+
+    // Hide/Show Bottom Menu Toggle Pill (x=648, y=54, w=130, h=30)
+    ui_fb_draw_button(648, 54, 130, 30, 8,
+                      fullscreen ? COL_BLUE_DK : COL_SURFACE2,
+                      fullscreen ? COL_BLUE : COL_BORDER,
+                      ICON_COUNT, fullscreen ? COL_BLUE : COL_TEXT,
+                      fullscreen ? "Show Menu" : "Full Screen",
+                      fullscreen ? COL_BLUE : COL_TEXT, 1);
+
+    // Terminal Output Box (expands +56px taller when Bottom Dock is hidden!)
     const int term_h = fullscreen ? 328 : 272;
-    const int max_lines = (fullscreen ? 20 : 16) - (show_cmd ? 2 : 0);
-    const int btn_y = fullscreen ? 430 : 374;
+    const int max_lines = fullscreen ? 20 : 16;
+    const int btn_y = fullscreen ? 428 : 372;
 
     ui_fb_fill_round_rect(14, 94, 772, term_h, 12, COL_BLACK);
     ui_fb_draw_round_rect(14, 94, 772, term_h, 12, COL_BORDER);
 
-    int n = usb_uart_copy_recent_lines(s_uart_vis, max_lines);
+    int n = remote_term_copy_recent_lines(s_term_vis, max_lines);
     if (n == 0) {
-        ui_fb_draw_text(28, 120, "Waiting for USB-UART (CP2102 / CH340 / FTDI / CDC) or USB/IP device...", COL_DIM, 1, 78);
-        ui_fb_draw_text(28, 144, "Zorin Remote (WSS): usbip list -r 127.0.0.1 && sudo usbip attach -r 127.0.0.1 -b 1-X", COL_DIM, 1, 86);
-        ui_fb_draw_text(28, 168, "Zorin Local (LAN):  usbip list -r <ESP_IP>  && sudo usbip attach -r <ESP_IP> -b 1-X", COL_DIM, 1, 86);
-        ui_fb_draw_text(28, 192, "UART Console (TCP): nc <ESP_IP> 2323   (or socat PTY)", COL_DIM, 1, 84);
-        ui_fb_draw_text(28, 224, "BOOT Button: [Click] Switch Tab  |  [Hold 2s] Mode UART/USB-IP  |  [Hold 6s] Web: ON", COL_BLUE, 1, 88);
+        if (!is_zorin) {
+            ui_fb_draw_text(28, 120, "FLASHER BOX TERMINAL (Wi-Fi TCP :2323)", COL_BLUE, 1, 56);
+            ui_fb_draw_text(28, 146, cfg->flasher_ip[0] ? rt.state_msg : "1. Tap the IP box above to enter your ESP32-S3 Flasher Box IP.", COL_TEXT, 1, 78);
+            ui_fb_draw_text(28, 170, "2. Connects directly over Wi-Fi to Flasher Box UART (no USB Hub needed!).", COL_MUTED, 1, 78);
+            ui_fb_draw_text(28, 194, "3. Type live with your BLE Keyboard or tap quick keys below.", COL_MUTED, 1, 78);
+        } else {
+            ui_fb_draw_text(28, 120, "ZORIN INTERACTIVE TERMINAL (PTY / SSH)", COL_PURPLE, 1, 56);
+            ui_fb_draw_text(28, 146, rt.state_msg, COL_TEXT, 1, 78);
+            ui_fb_draw_text(28, 170, "Run any Zorin command or SSH to LAN devices (ssh user@192.168.x.x).", COL_MUTED, 1, 78);
+            ui_fb_draw_text(28, 194, "Tap 'Full Screen' above to hide Bottom Menu for extra terminal height.", COL_MUTED, 1, 78);
+        }
     } else {
         for (int i = 0; i < n; i++) {
             uint16_t col = COL_TEXT;
-            if (strstr(s_uart_vis[i], "E (") || strstr(s_uart_vis[i], "ERROR") || strstr(s_uart_vis[i], "FAIL")) {
+            if (strstr(s_term_vis[i], "E (") || strstr(s_term_vis[i], "ERROR") || strstr(s_term_vis[i], "FAIL")) {
                 col = COL_RED;
-            } else if (strstr(s_uart_vis[i], "W (") || strstr(s_uart_vis[i], "WARN")) {
+            } else if (strstr(s_term_vis[i], "W (") || strstr(s_term_vis[i], "WARN")) {
                 col = COL_ORANGE;
-            } else if (strstr(s_uart_vis[i], "I (") || strstr(s_uart_vis[i], "[UART]") || s_uart_vis[i][0] == '>') {
+            } else if (strstr(s_term_vis[i], "[Flasher]") || strstr(s_term_vis[i], "[Zorin")) {
+                col = COL_BLUE;
+            } else if (strstr(s_term_vis[i], "I (")) {
                 col = COL_GREEN;
             }
-            ui_fb_draw_text(24, 100 + i * 16, s_uart_vis[i], col, 1, 92);
+            ui_fb_draw_text(24, 100 + i * 16, s_term_vis[i], col, 1, 92);
         }
     }
 
-    if (show_cmd) {
-        int cy = 94 + term_h - 28;
-        ui_fb_fill_rect(16, cy - 2, 768, 1, COL_BORDER);
-        char prompt[80];
-        snprintf(prompt, sizeof(prompt), "TX> %s_", s_uart_cmd);
-        ui_fb_draw_text(24, cy + 4, prompt, COL_BLUE, 1, 76);
+    // Quick Shortcut Row (8 buttons across x=14..786, w=90, gap=7, h=40)
+    bool paused = remote_term_is_paused();
+    const char *q_lbl[8] = {"^C", "^D", "^L", "Tab", "Esc", "Enter", paused ? "Run" : "Pause", "Clear"};
+    const uint16_t q_bg[8] = {
+        COL_RED_DK, COL_ORANGE_DK, COL_SURFACE2, COL_SURFACE2,
+        COL_SURFACE2, COL_BLUE_DK, paused ? COL_ORANGE_DK : COL_SURFACE2, COL_SURFACE2
+    };
+    const uint16_t q_fg[8] = {
+        COL_RED, COL_ORANGE, COL_TEXT, COL_TEXT,
+        COL_TEXT, COL_BLUE, paused ? COL_ORANGE : COL_TEXT, COL_MUTED
+    };
+    for (int i = 0; i < 8; i++) {
+        int bx = 14 + i * 97;
+        ui_fb_draw_button(bx, btn_y, 91, 40, 10, q_bg[i], q_fg[i] == COL_MUTED ? COL_BORDER : q_fg[i],
+                          ICON_COUNT, q_fg[i], q_lbl[i], q_fg[i], 1);
     }
-
-    // Bottom 4 Control Buttons — sits at y=430 in Full-Screen Hub Mode, y=374 in normal mode
-    bool paused = usb_uart_is_paused();
-    ui_fb_draw_button(14, btn_y, 184, 40, 10,
-                      paused ? COL_ORANGE_DK : COL_SURFACE2,
-                      paused ? COL_ORANGE : COL_BORDER,
-                      ICON_COUNT, COL_TEXT,
-                      paused ? "Resume Log" : "Pause Log",
-                      paused ? COL_ORANGE : COL_TEXT, 1);
-
-    ui_fb_draw_button(210, btn_y, 184, 40, 10,
-                      COL_SURFACE2, COL_BORDER,
-                      ICON_COUNT, COL_TEXT,
-                      "Clear Log", COL_TEXT, 1);
-
-    char b_lbl[24];
-    snprintf(b_lbl, sizeof(b_lbl), "Baud: %lu", (unsigned long)us.baudrate);
-    ui_fb_draw_button(406, btn_y, 184, 40, 10,
-                      COL_SURFACE2, COL_BORDER,
-                      ICON_COUNT, COL_BLUE,
-                      b_lbl, COL_BLUE, 1);
-
-    ui_fb_draw_button(602, btn_y, 184, 40, 10,
-                      cfg->usbip_force ? COL_PURPLE_DK : COL_GREEN_DK,
-                      cfg->usbip_force ? COL_PURPLE : COL_GREEN,
-                      ICON_COUNT, cfg->usbip_force ? COL_PURPLE : COL_GREEN,
-                      cfg->usbip_force ? "Mode: USB/IP" : "Mode: UART+IP",
-                      cfg->usbip_force ? COL_PURPLE : COL_GREEN, 1);
 }
 
 static void draw_tab_settings(const wifi_portal_status_t *wifi, const deck_config_t *cfg)
@@ -739,7 +773,9 @@ static void draw_tab_settings(const wifi_portal_status_t *wifi, const deck_confi
     snprintf(line, sizeof(line), "http://%s/  or  http://zorin-deck.local/",
              wifi->sta_connected ? wifi->sta_ip : wifi->ap_ip);
     ui_fb_draw_text(42, 332, line, COL_BLUE, 1, 46);
-    ui_fb_draw_text(42, 358, "Switch servers anytime without rebuilding FW.", COL_MUTED, 1, 46);
+    size_t int_kb = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) / 1024;
+    snprintf(line, sizeof(line), "Free DRAM: %u KB  |  BOOT: Click/5s Web/10s AP", (unsigned)int_kb);
+    ui_fb_draw_text(42, 358, line, COL_MUTED, 1, 48);
 
     // Floating Apple-style Dropdown Menu when Font selector is open
     if (s_font_menu_open) {
@@ -818,11 +854,15 @@ static void draw_tab_settings(const wifi_portal_status_t *wifi, const deck_confi
                       ICON_COUNT, COL_ORANGE,
                       slp_lbl, cfg->sleep_min > 0 ? COL_ORANGE : COL_MUTED, 1);
 
-    // Button 4: Sleep Screen (y=340, h=50)
-    ui_fb_draw_button(486, 340, 282, 50, 12,
+    // Row 4 (y=340, h=50): [Clear Cache] + [Sleep Display]
+    ui_fb_draw_button(486, 340, 136, 50, 12,
+                      COL_BLUE_DK, COL_BLUE,
+                      ICON_COUNT, COL_BLUE,
+                      "Clear Cache", COL_BLUE, 1);
+    ui_fb_draw_button(632, 340, 136, 50, 12,
                       COL_SURFACE2, COL_BORDER,
                       ICON_MOON, COL_MUTED,
-                      "Sleep Display", COL_TEXT, 1);
+                      "Sleep", COL_TEXT, 1);
 }
 
 static void draw_approval_sheet(const ai_agent_info_t *a)
@@ -894,8 +934,7 @@ void ui_cockpit_render(void)
             mimo_usb_set_blank(false);
             s_force_full_redraw = true;
         }
-    } else if (!s_dimmed && !s_uart_fullscreen && cfg.sleep_min > 0 && s_last_activity_ms > 0) {
-        // Pause Auto-Sleep while in Hub No-Touch mode so display doesn't blank without touch!
+    } else if (!s_dimmed && cfg.sleep_min > 0 && s_last_activity_ms > 0) {
         int64_t idle_ms = now_ms - s_last_activity_ms;
         if (idle_ms >= (int64_t)cfg.sleep_min * 60000LL) {
             s_dimmed = true;
@@ -915,7 +954,7 @@ void ui_cockpit_render(void)
     ui_fb_clear(COL_BG);
     draw_top_bar(&s_render_snap, is_preview, &wifi, &cfg);
 
-    bool hide_dock = (s_tab == UI_TAB_UART && s_uart_fullscreen);
+    bool hide_dock = (s_tab == UI_TAB_UART && s_term_hide_dock);
 
     switch (s_tab) {
     case UI_TAB_AGENTS:   draw_tab_agents(&s_render_snap); break;
@@ -937,6 +976,8 @@ void ui_cockpit_render(void)
 
     if (waiting) {
         draw_approval_sheet(waiting);
+    } else if (s_ip_modal_open && s_tab == UI_TAB_UART) {
+        draw_ip_keypad_modal();
     } else if (s_selected_svc >= 0 && s_selected_svc < s_render_snap.service_count) {
         draw_service_sheet(&s_render_snap, s_selected_svc);
     }
@@ -998,32 +1039,56 @@ void ui_cockpit_handle_hid(const ble_hid_event_t *ev)
     if (k >= BLE_KEY_F1 && k <= BLE_KEY_F5) {
         s_selected_svc = -1;
         s_font_menu_open = false;
+        s_ip_modal_open = false;
         s_tab = (ui_tab_t)(k - BLE_KEY_F1);
         return;
     }
+
+    // Interactive Terminal key passthrough when on Term tab (and IP modal closed)
+    if (s_tab == UI_TAB_UART && !s_ip_modal_open) {
+        if (k == BLE_KEY_ENTER) {
+            const uint8_t cr = '\r';
+            remote_term_send_raw(&cr, 1);
+            return;
+        }
+        if (k == BLE_KEY_BACKSPACE) {
+            const uint8_t bs = 0x7F;
+            remote_term_send_raw(&bs, 1);
+            return;
+        }
+        if (k == BLE_KEY_ESC) {
+            const uint8_t esc = 0x1B;
+            remote_term_send_raw(&esc, 1);
+            return;
+        }
+        if (k == BLE_KEY_CTRL_L) {
+            const uint8_t cl = 0x0C;
+            remote_term_send_raw(&cl, 1);
+            remote_term_clear();
+            return;
+        }
+        if (k == BLE_KEY_CTRL_P) {
+            remote_term_set_paused(!remote_term_is_paused());
+            return;
+        }
+        if (k == BLE_KEY_CTRL_W) {
+            ui_cockpit_handle_boot_btn(2);
+            return;
+        }
+        if (k >= 0x20 && k <= 0x7E) {
+            remote_term_send_raw(&k, 1);
+            return;
+        }
+        return;
+    }
+
     if (k == BLE_KEY_ESC) {
         s_selected_svc = -1;
         s_font_menu_open = false;
+        s_ip_modal_open = false;
         return;
     }
-    if (k == BLE_KEY_CTRL_L) { usb_uart_clear_log(); show_boot_toast("KB: Clear UART Log", 1500); return; }
-    if (k == BLE_KEY_CTRL_P) { usb_uart_set_paused(!usb_uart_is_paused()); show_boot_toast(usb_uart_is_paused() ? "KB: UART Paused" : "KB: UART Resumed", 1500); return; }
-    if (k == BLE_KEY_CTRL_M) { ui_cockpit_handle_boot_btn(2); return; }
-    if (k == BLE_KEY_CTRL_W) { ui_cockpit_handle_boot_btn(3); return; }
-
-    // Direct UART command typing when on UART tab
-    if (s_tab == UI_TAB_UART) {
-        size_t len = strlen(s_uart_cmd);
-        if (k == BLE_KEY_ENTER) {
-            usb_uart_send_line(s_uart_cmd);
-            s_uart_cmd[0] = '\0';
-        } else if (k == BLE_KEY_BACKSPACE) {
-            if (len > 0) s_uart_cmd[len - 1] = '\0';
-        } else if (k >= 0x20 && k <= 0x7E && len < sizeof(s_uart_cmd) - 1) {
-            s_uart_cmd[len] = (char)k;
-            s_uart_cmd[len + 1] = '\0';
-        }
-    }
+    if (k == BLE_KEY_CTRL_W) { ui_cockpit_handle_boot_btn(2); return; }
 }
 
 void ui_cockpit_handle_touch(int x, int y)
@@ -1078,10 +1143,57 @@ void ui_cockpit_handle_touch(int x, int y)
         return;
     }
 
-    // Bottom Dock (5 tabs + Sleep)
-    if (y >= 422) {
+    // IP Keypad Modal (when open on Term tab)
+    if (s_ip_modal_open && s_tab == UI_TAB_UART) {
+        static const char KCH[4][3] = {
+            {'1', '2', '3'},
+            {'4', '5', '6'},
+            {'7', '8', '9'},
+            {'.', '0', '\b'}
+        };
+        for (int r = 0; r < 4; r++) {
+            for (int c = 0; c < 3; c++) {
+                int kx = 228 + c * 118;
+                int ky = 150 + r * 52;
+                if (hit(x, y, kx, ky, 108, 44)) {
+                    size_t len = strlen(s_ip_edit);
+                    if (KCH[r][c] == '\b') {
+                        if (len > 0) s_ip_edit[len - 1] = '\0';
+                    } else if (len < sizeof(s_ip_edit) - 1) {
+                        s_ip_edit[len] = KCH[r][c];
+                        s_ip_edit[len + 1] = '\0';
+                    }
+                    return;
+                }
+            }
+        }
+        if (hit(x, y, 228, 362, 108, 42)) {
+            s_ip_edit[0] = '\0';
+            return;
+        }
+        if (hit(x, y, 346, 362, 108, 42) || !hit(x, y, 210, 62, 380, 356)) {
+            s_ip_modal_open = false;
+            return;
+        }
+        if (hit(x, y, 464, 362, 108, 42)) {
+            deck_config_t cfg;
+            deck_config_get(&cfg);
+            snprintf(cfg.flasher_ip, sizeof(cfg.flasher_ip), "%s", s_ip_edit);
+            deck_config_save(&cfg);
+            s_ip_modal_open = false;
+            remote_term_reconnect();
+            show_boot_toast(cfg.flasher_ip[0] ? "Saved Flasher IP -> Connecting..." : "Cleared Flasher IP", 2500);
+            return;
+        }
+        return;
+    }
+
+    // Bottom Dock (5 tabs + Sleep) — only active when not hidden in Term Full-Screen
+    bool hide_dock = (s_tab == UI_TAB_UART && s_term_hide_dock);
+    if (!hide_dock && y >= 422) {
         s_font_menu_open = false;
         s_selected_svc = -1;
+        s_ip_modal_open = false;
         if (hit(x, y, 12, 430, 136, 42))  { s_tab = UI_TAB_OVERVIEW; return; }
         if (hit(x, y, 156, 430, 136, 42)) { s_tab = UI_TAB_AGENTS; return; }
         if (hit(x, y, 300, 430, 136, 42)) { s_tab = UI_TAB_SERVICES; return; }
@@ -1090,30 +1202,56 @@ void ui_cockpit_handle_touch(int x, int y)
         if (hit(x, y, 732, 430, 56, 42))  { s_dimmed = true; mimo_usb_set_blank(true); return; }
     }
 
-    // UART / USB-IP Tab Controls
+    // Term Tab Controls (Flasher TCP:2323 / Zorin PTY)
     if (s_tab == UI_TAB_UART) {
-        if (hit(x, y, 14, 374, 184, 40)) {
-            usb_uart_set_paused(!usb_uart_is_paused());
+        deck_config_t cfg;
+        deck_config_get(&cfg);
+        bool is_zorin = (cfg.term_mode == 1);
+
+        // Top Bar controls (y=50..88)
+        if (!is_zorin && hit(x, y, 114, 52, 232, 34)) {
+            snprintf(s_ip_edit, sizeof(s_ip_edit), "%s", cfg.flasher_ip);
+            s_ip_modal_open = true;
             return;
         }
-        if (hit(x, y, 210, 374, 184, 40)) {
-            usb_uart_clear_log();
+        if (!is_zorin && hit(x, y, 354, 52, 116, 34)) {
+            remote_term_status_t rt = {0};
+            remote_term_get_status(&rt);
+            uint32_t next_b = (rt.flasher_baud == 115200) ? 921600 : (rt.flasher_baud == 921600 ? 9600 : 115200);
+            remote_term_set_flasher_baud(next_b);
             return;
         }
-        if (hit(x, y, 406, 374, 184, 40)) {
-            usb_uart_status_t us = {0};
-            usb_uart_get_status(&us);
-            if (us.baudrate == 115200) usb_uart_set_baudrate(921600);
-            else if (us.baudrate == 921600) usb_uart_set_baudrate(9600);
-            else usb_uart_set_baudrate(115200);
-            return;
-        }
-        if (hit(x, y, 602, 374, 184, 40)) {
-            deck_config_t cfg;
-            deck_config_get(&cfg);
-            cfg.usbip_force = !cfg.usbip_force;
+        if (hit(x, y, 478, 52, 162, 34)) {
+            cfg.term_mode = is_zorin ? 0 : 1;
             deck_config_save(&cfg);
+            remote_term_clear();
+            remote_term_reconnect();
+            show_boot_toast(cfg.term_mode == 1 ? "Mode: Zorin PTY Shell" : "Mode: Flasher Box :2323", 2000);
             return;
+        }
+        if (hit(x, y, 648, 52, 130, 34)) {
+            s_term_hide_dock = !s_term_hide_dock;
+            s_force_full_redraw = true;
+            return;
+        }
+
+        // Quick Shortcut Row (8 buttons at btn_y)
+        const int btn_y = hide_dock ? 428 : 372;
+        if (y >= btn_y && y < btn_y + 44) {
+            for (int i = 0; i < 8; i++) {
+                int bx = 14 + i * 97;
+                if (hit(x, y, bx, btn_y, 91, 42)) {
+                    if (i == 0) { uint8_t b = 0x03; remote_term_send_raw(&b, 1); }      // ^C
+                    else if (i == 1) { uint8_t b = 0x04; remote_term_send_raw(&b, 1); } // ^D
+                    else if (i == 2) { uint8_t b = 0x0C; remote_term_send_raw(&b, 1); } // ^L
+                    else if (i == 3) { uint8_t b = 0x09; remote_term_send_raw(&b, 1); } // Tab
+                    else if (i == 4) { uint8_t b = 0x1B; remote_term_send_raw(&b, 1); } // Esc
+                    else if (i == 5) { uint8_t b = '\r'; remote_term_send_raw(&b, 1); } // Enter
+                    else if (i == 6) { remote_term_set_paused(!remote_term_is_paused()); }
+                    else if (i == 7) { remote_term_clear(); }
+                    return;
+                }
+            }
         }
     }
 
@@ -1236,7 +1374,15 @@ void ui_cockpit_handle_touch(int x, int y)
             deck_config_save(&cfg);
             return;
         }
-        if (hit(x, y, 486, 340, 282, 50)) {
+        if (hit(x, y, 486, 340, 136, 50)) {
+            deck_clear_caches(true);
+            size_t int_kb = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) / 1024;
+            char msg[56];
+            snprintf(msg, sizeof(msg), "Cache Cleared! Free DRAM: %u KB", (unsigned)int_kb);
+            show_boot_toast(msg, 3000);
+            return;
+        }
+        if (hit(x, y, 632, 340, 136, 50)) {
             s_dimmed = true;
             mimo_usb_set_blank(true);
             return;

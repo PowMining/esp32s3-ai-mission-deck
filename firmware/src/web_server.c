@@ -1,5 +1,6 @@
 #include "web_server.h"
 
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -13,19 +14,93 @@
 #include "esp_http_server.h"
 #include "esp_log.h"
 #include "esp_ota_ops.h"
+#include "esp_random.h"
 #include "esp_system.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "mimo_usb_host.h"
 #include "mission_state.h"
+#include "remote_term.h"
 #include "ui_cockpit.h"
 #include "usb_uart_bridge.h"
-#include "usbip_server.h"
 #include "web_ui.h"
 #include "wifi_portal.h"
 
 static const char *TAG = "web_srv";
 static httpd_handle_t s_srv = NULL;
+
+#define MAX_SESSIONS 4
+typedef struct {
+    char sid[33];
+    int64_t last_seen_ms;
+} web_session_t;
+
+static web_session_t s_sessions[MAX_SESSIONS];
+
+static void make_sid(char out[33])
+{
+    uint32_t r[4] = { esp_random(), esp_random(), esp_random(), esp_random() };
+    snprintf(out, 33, "%08lx%08lx%08lx%08lx",
+             (unsigned long)r[0], (unsigned long)r[1],
+             (unsigned long)r[2], (unsigned long)r[3]);
+}
+
+static bool extract_cookie_sid(httpd_req_t *req, char out[33])
+{
+    out[0] = '\0';
+    size_t len = httpd_req_get_hdr_value_len(req, "Cookie");
+    if (len == 0 || len > 512) return false;
+    char *hdr = malloc(len + 1);
+    if (!hdr) return false;
+    bool ok = false;
+    if (httpd_req_get_hdr_value_str(req, "Cookie", hdr, len + 1) == ESP_OK) {
+        const char *p = strstr(hdr, "zdeck_sid=");
+        if (p) {
+            p += 10;
+            int i = 0;
+            while (i < 32 && p[i] && p[i] != ';' && p[i] != ' ') {
+                out[i] = p[i];
+                i++;
+            }
+            out[i] = '\0';
+            ok = (i == 32);
+        }
+    }
+    free(hdr);
+    return ok;
+}
+
+static bool is_authenticated(httpd_req_t *req)
+{
+    // 1. Check session cookie
+    char sid[33];
+    if (extract_cookie_sid(req, sid)) {
+        int64_t now = esp_timer_get_time() / 1000;
+        for (int i = 0; i < MAX_SESSIONS; i++) {
+            if (s_sessions[i].sid[0] && strcmp(s_sessions[i].sid, sid) == 0) {
+                s_sessions[i].last_seen_ms = now;
+                return true;
+            }
+        }
+    }
+    // 2. Allow API Bearer token (for scripts / Zorin Bridge / OTA CLI)
+    deck_config_t cfg;
+    deck_config_get(&cfg);
+    size_t alen = httpd_req_get_hdr_value_len(req, "Authorization");
+    if (alen > 7 && alen < 160) {
+        char ahdr[160];
+        if (httpd_req_get_hdr_value_str(req, "Authorization", ahdr, sizeof(ahdr)) == ESP_OK &&
+            strncmp(ahdr, "Bearer ", 7) == 0) {
+            const char *tok = ahdr + 7;
+            if ((cfg.api_token[0] && strcmp(tok, cfg.api_token) == 0) ||
+                (cfg.web_pass[0] && strcmp(tok, cfg.web_pass) == 0)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
 
 static esp_err_t send_json(httpd_req_t *req, const char *json)
 {
@@ -33,6 +108,25 @@ static esp_err_t send_json(httpd_req_t *req, const char *json)
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
     return httpd_resp_sendstr(req, json);
+}
+
+static bool require_auth(httpd_req_t *req)
+{
+    if (is_authenticated(req)) return true;
+    httpd_resp_set_status(req, "401 Unauthorized");
+    send_json(req, "{\"ok\":false,\"auth_required\":true}");
+    return false;
+}
+
+void web_server_clear_sessions(void)
+{
+    int64_t now = esp_timer_get_time() / 1000;
+    for (int i = 0; i < MAX_SESSIONS; i++) {
+        // Expire sessions idle > 30 minutes
+        if (s_sessions[i].sid[0] && (now - s_sessions[i].last_seen_ms) > 1800000LL) {
+            s_sessions[i].sid[0] = '\0';
+        }
+    }
 }
 
 static char *read_body(httpd_req_t *req, size_t max_len)
@@ -53,11 +147,94 @@ static char *read_body(httpd_req_t *req, size_t max_len)
     return buf;
 }
 
+static const char *reset_reason_str(esp_reset_reason_t r)
+{
+    switch (r) {
+    case ESP_RST_POWERON:  return "PowerOn";
+    case ESP_RST_SW:       return "Software";
+    case ESP_RST_PANIC:    return "Panic";
+    case ESP_RST_INT_WDT:  return "IntWDT";
+    case ESP_RST_TASK_WDT: return "TaskWDT";
+    case ESP_RST_BROWNOUT: return "Brownout";
+    default:               return "Other";
+    }
+}
+
 static esp_err_t h_index(httpd_req_t *req)
 {
     httpd_resp_set_type(req, "text/html; charset=utf-8");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     return httpd_resp_send(req, WEB_UI_HTML, strlen(WEB_UI_HTML));
+}
+
+static esp_err_t h_auth_login(httpd_req_t *req)
+{
+    char *body = read_body(req, 256);
+    if (!body) {
+        httpd_resp_set_status(req, "400 Bad Request");
+        return send_json(req, "{\"ok\":false,\"error\":\"Empty\"}");
+    }
+    cJSON *j = cJSON_Parse(body);
+    free(body);
+    if (!j) {
+        httpd_resp_set_status(req, "400 Bad Request");
+        return send_json(req, "{\"ok\":false,\"error\":\"Bad JSON\"}");
+    }
+
+    const char *pw = cJSON_GetStringValue(cJSON_GetObjectItem(j, "password"));
+    deck_config_t cfg;
+    deck_config_get(&cfg);
+    bool match = (pw && strcmp(pw, cfg.web_pass) == 0);
+    cJSON_Delete(j);
+
+    if (!match) {
+        httpd_resp_set_status(req, "401 Unauthorized");
+        return send_json(req, "{\"ok\":false,\"error\":\"Invalid password\"}");
+    }
+
+    int slot = 0;
+    int64_t oldest = INT64_MAX;
+    for (int i = 0; i < MAX_SESSIONS; i++) {
+        if (!s_sessions[i].sid[0]) { slot = i; break; }
+        if (s_sessions[i].last_seen_ms < oldest) {
+            oldest = s_sessions[i].last_seen_ms;
+            slot = i;
+        }
+    }
+    make_sid(s_sessions[slot].sid);
+    s_sessions[slot].last_seen_ms = esp_timer_get_time() / 1000;
+
+    char cookie[128];
+    snprintf(cookie, sizeof(cookie), "zdeck_sid=%s; Path=/; HttpOnly; SameSite=Lax; Max-Age=86400",
+             s_sessions[slot].sid);
+    httpd_resp_set_hdr(req, "Set-Cookie", cookie);
+    return send_json(req, "{\"ok\":true}");
+}
+
+static esp_err_t h_auth_logout(httpd_req_t *req)
+{
+    char sid[33];
+    if (extract_cookie_sid(req, sid)) {
+        for (int i = 0; i < MAX_SESSIONS; i++) {
+            if (strcmp(s_sessions[i].sid, sid) == 0) {
+                s_sessions[i].sid[0] = '\0';
+            }
+        }
+    }
+    httpd_resp_set_hdr(req, "Set-Cookie", "zdeck_sid=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0");
+    return send_json(req, "{\"ok\":true}");
+}
+
+static esp_err_t h_cache_clear(httpd_req_t *req)
+{
+    if (!require_auth(req)) return ESP_OK;
+    deck_clear_caches(true);
+    char buf[160];
+    snprintf(buf, sizeof(buf),
+             "{\"ok\":true,\"heap_int_free\":%u,\"psram_free\":%u}",
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    return send_json(req, buf);
 }
 
 static cJSON *snapshot_to_cjson(const mission_snapshot_t *snap, bool is_preview)
@@ -125,14 +302,15 @@ static cJSON *snapshot_to_cjson(const mission_snapshot_t *snap, bool is_preview)
 
 static esp_err_t h_state(httpd_req_t *req)
 {
+    if (!require_auth(req)) return ESP_OK;
+
     deck_config_t cfg;
     deck_config_get(&cfg);
     mission_snapshot_t *snap = calloc(1, sizeof(mission_snapshot_t));
     if (!snap) return httpd_resp_send_500(req);
     mission_state_get_snapshot(snap);
-    bool is_preview = false;
 
-    cJSON *root = snapshot_to_cjson(snap, is_preview);
+    cJSON *root = snapshot_to_cjson(snap, false);
     free(snap);
     if (!root) return httpd_resp_send_500(req);
 
@@ -145,6 +323,7 @@ static esp_err_t h_state(httpd_req_t *req)
     cJSON_AddBoolToObject(jw, "sta_connected", w.sta_connected);
     cJSON_AddStringToObject(jw, "sta_ssid", w.sta_ssid);
     cJSON_AddStringToObject(jw, "sta_ip", w.sta_ip);
+    cJSON_AddBoolToObject(jw, "ap_enabled", wifi_portal_is_ap_enabled());
 
     mimo_usb_status_t m = {0};
     mimo_usb_get_status(&m);
@@ -168,6 +347,7 @@ static esp_err_t h_state(httpd_req_t *req)
     char ble_name[32] = {0};
     ble_battery_get_status(&ble_conn, &ble_act, ble_name, sizeof(ble_name));
     cJSON_AddStringToObject(root, "fw_version", DECK_FW_VERSION);
+
     cJSON *jb = cJSON_AddObjectToObject(root, "battery");
     cJSON_AddBoolToObject(jb, "present", batt.present);
     cJSON_AddNumberToObject(jb, "voltage_v", batt.voltage_v);
@@ -179,30 +359,32 @@ static esp_err_t h_state(httpd_req_t *req)
     cJSON_AddStringToObject(jb, "ble_name", ble_name);
     cJSON_AddBoolToObject(jb, "esp_temp_valid", batt.esp_temp_valid);
     cJSON_AddNumberToObject(jb, "esp_temp_c", batt.esp_temp_c);
-    cJSON_AddNumberToObject(jb, "heap_int_free", (double)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
-    cJSON_AddNumberToObject(jb, "heap_psram_free", (double)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
 
-    usbip_status_t ip = {0};
-    usbip_get_status(&ip);
-    cJSON *jip = cJSON_AddObjectToObject(root, "usbip");
-    cJSON_AddBoolToObject(jip, "exported", ip.device_exported);
-    cJSON_AddBoolToObject(jip, "attached", ip.client_attached);
-    cJSON_AddBoolToObject(jip, "remote_online", ip.remote_tunnel_online);
-    cJSON_AddBoolToObject(jip, "usbip_force", cfg.usbip_force);
-    char hexbuf[16];
-    snprintf(hexbuf, sizeof(hexbuf), "%04X:%04X", ip.vid, ip.pid);
-    cJSON_AddStringToObject(jip, "vidpid", ip.device_exported ? hexbuf : "");
-    snprintf(hexbuf, sizeof(hexbuf), "1-%u", (unsigned)ip.dev_addr);
-    cJSON_AddStringToObject(jip, "busid", ip.device_exported ? hexbuf : "");
-    cJSON_AddNumberToObject(jip, "vid", ip.vid);
-    cJSON_AddNumberToObject(jip, "pid", ip.pid);
-    cJSON_AddNumberToObject(jip, "urbs", ip.urbs_handled);
+    cJSON *jh = cJSON_AddObjectToObject(root, "health");
+    cJSON_AddNumberToObject(jh, "heap_int_free", (double)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    cJSON_AddNumberToObject(jh, "min_free_heap", (double)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    cJSON_AddNumberToObject(jh, "psram_free", (double)heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    cJSON_AddNumberToObject(jh, "uptime_s", (double)(esp_timer_get_time() / 1000000LL));
+    cJSON_AddStringToObject(jh, "reset_reason", reset_reason_str(esp_reset_reason()));
+
+    remote_term_status_t rt = {0};
+    remote_term_get_status(&rt);
+    cJSON *jrt = cJSON_AddObjectToObject(root, "remote_term");
+    cJSON_AddBoolToObject(jrt, "active", rt.active);
+    cJSON_AddNumberToObject(jrt, "mode", rt.mode);
+    cJSON_AddBoolToObject(jrt, "connected", rt.connected);
+    cJSON_AddStringToObject(jrt, "target", rt.target);
+    cJSON_AddStringToObject(jrt, "state_msg", rt.state_msg);
+    cJSON_AddNumberToObject(jrt, "rx_bytes", rt.rx_bytes);
+    cJSON_AddNumberToObject(jrt, "tx_bytes", rt.tx_bytes);
+    cJSON_AddNumberToObject(jrt, "flasher_baud", rt.flasher_baud);
 
     usb_uart_status_t us = {0};
     usb_uart_get_status(&us);
     cJSON *ju = cJSON_AddObjectToObject(root, "uart");
     cJSON_AddBoolToObject(ju, "connected", us.connected);
     cJSON_AddStringToObject(ju, "chip", us.chip_name);
+    char hexbuf[16];
     snprintf(hexbuf, sizeof(hexbuf), "%04X:%04X", us.vid, us.pid);
     cJSON_AddStringToObject(ju, "vidpid", us.connected ? hexbuf : "");
     cJSON_AddNumberToObject(ju, "baudrate", us.baudrate);
@@ -211,16 +393,16 @@ static esp_err_t h_state(httpd_req_t *req)
     cJSON_AddBoolToObject(ju, "paused", usb_uart_is_paused());
     cJSON_AddBoolToObject(ju, "tcp_client", us.tcp_client_connected);
     cJSON *ulines = cJSON_AddArrayToObject(ju, "lines");
-    char (*uvis)[UART_LOG_LINE_LEN] = heap_caps_malloc(24 * UART_LOG_LINE_LEN, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    char (*uvis)[UART_LOG_LINE_LEN] = heap_caps_malloc(80 * UART_LOG_LINE_LEN, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (uvis) {
-        int n = usb_uart_copy_recent_lines(uvis, 24);
+        int n = usb_uart_copy_recent_lines(uvis, 80);
         for (int i = 0; i < n; i++) {
             cJSON_AddItemToArray(ulines, cJSON_CreateString(uvis[i]));
         }
         free(uvis);
     }
 
-    char cfg_buf[768];
+    char cfg_buf[1024];
     if (deck_config_to_json(cfg_buf, sizeof(cfg_buf), true) > 0) {
         cJSON *jcfg = cJSON_Parse(cfg_buf);
         if (jcfg) cJSON_AddItemToObject(root, "config", jcfg);
@@ -236,6 +418,7 @@ static esp_err_t h_state(httpd_req_t *req)
 
 static esp_err_t h_diag(httpd_req_t *req)
 {
+    if (!require_auth(req)) return ESP_OK;
     mimo_usb_status_t m = {0};
     mimo_usb_get_status(&m);
     battery_status_t b = {0};
@@ -243,15 +426,16 @@ static esp_err_t h_diag(httpd_req_t *req)
     bool ble_conn = false, ble_act = false;
     char ble_name[32] = {0};
     ble_battery_get_status(&ble_conn, &ble_act, ble_name, sizeof(ble_name));
-    char buf[256];
+    char buf[280];
     snprintf(buf, sizeof(buf),
-             "{\"ver\":\"%s\",\"dl\":%d,\"tch\":%d,\"blk\":%d,\"fr\":%lu,\"int\":%u,\"psram\":%u,\"batt\":%d,\"mv\":%d,\"esp_t\":%.1f,\"ble_on\":%d,\"ble\":\"%s\"}",
+             "{\"ver\":\"%s\",\"dl\":%d,\"tch\":%d,\"blk\":%d,\"fr\":%lu,\"int\":%u,\"min\":%u,\"psram\":%u,\"batt\":%d,\"mv\":%d,\"esp_t\":%.1f,\"ble_on\":%d,\"ble\":\"%s\"}",
              DECK_FW_VERSION,
              m.display_connected ? 1 : 0,
              m.touch_connected ? 1 : 0,
              m.display_blanked ? 1 : 0,
              (unsigned long)m.frames_sent,
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+             (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
              b.present ? (int)b.percent : -1,
              b.adc_mv,
@@ -263,13 +447,15 @@ static esp_err_t h_diag(httpd_req_t *req)
 
 static esp_err_t h_config_get(httpd_req_t *req)
 {
-    char buf[768];
+    if (!require_auth(req)) return ESP_OK;
+    char buf[1024];
     deck_config_to_json(buf, sizeof(buf), true);
     return send_json(req, buf);
 }
 
 static esp_err_t h_config_post(httpd_req_t *req)
 {
+    if (!require_auth(req)) return ESP_OK;
     char *body = read_body(req, 2048);
     if (!body) return send_json(req, "{\"ok\":false,\"error\":\"Empty\"}");
     cJSON *j = cJSON_Parse(body);
@@ -278,6 +464,7 @@ static esp_err_t h_config_post(httpd_req_t *req)
 
     deck_config_t cfg;
     deck_config_get(&cfg);
+    bool term_changed = false;
 
     cJSON *it;
     if ((it = cJSON_GetObjectItem(j, "cloud_mode")) && cJSON_IsBool(it))
@@ -308,8 +495,17 @@ static esp_err_t h_config_post(httpd_req_t *req)
     }
     if ((it = cJSON_GetObjectItem(j, "sleep_min")) && cJSON_IsNumber(it))
         cfg.sleep_min = (uint8_t)it->valuedouble;
-    if ((it = cJSON_GetObjectItem(j, "usbip_force")) && cJSON_IsBool(it))
-        cfg.usbip_force = cJSON_IsTrue(it);
+    if ((it = cJSON_GetObjectItem(j, "term_mode")) && cJSON_IsNumber(it)) {
+        uint8_t nm = (uint8_t)it->valuedouble;
+        if (nm <= 1 && nm != cfg.term_mode) { cfg.term_mode = nm; term_changed = true; }
+    }
+    if ((it = cJSON_GetObjectItem(j, "flasher_ip")) && cJSON_IsString(it)) {
+        if (strcmp(cfg.flasher_ip, it->valuestring) != 0) term_changed = true;
+        snprintf(cfg.flasher_ip, sizeof(cfg.flasher_ip), "%s", it->valuestring);
+    }
+    if ((it = cJSON_GetObjectItem(j, "web_pass")) && cJSON_IsString(it) && it->valuestring[0]) {
+        snprintf(cfg.web_pass, sizeof(cfg.web_pass), "%s", it->valuestring);
+    }
     if ((it = cJSON_GetObjectItem(j, "poll_ms")) && cJSON_IsNumber(it))
         cfg.poll_ms = (uint32_t)it->valuedouble;
     if ((it = cJSON_GetObjectItem(j, "lan_url")) && cJSON_IsString(it))
@@ -325,12 +521,8 @@ static esp_err_t h_config_post(httpd_req_t *req)
 
     cJSON_Delete(j);
     esp_err_t err = deck_config_save(&cfg);
+    if (term_changed) remote_term_reconnect();
     return send_json(req, err == ESP_OK ? "{\"ok\":true}" : "{\"ok\":false}");
-}
-
-static esp_err_t h_demo_alert(httpd_req_t *req)
-{
-    return send_json(req, "{\"ok\":true}");
 }
 
 static esp_err_t h_telemetry(httpd_req_t *req)
@@ -372,6 +564,7 @@ static esp_err_t h_actions_poll(httpd_req_t *req)
 
 static esp_err_t h_action_post(httpd_req_t *req)
 {
+    if (!require_auth(req)) return ESP_OK;
     char *body = read_body(req, 2048);
     if (!body) return send_json(req, "{\"ok\":false}");
     cJSON *j = cJSON_Parse(body);
@@ -398,6 +591,7 @@ static esp_err_t h_action_post(httpd_req_t *req)
 
 static esp_err_t h_touch_inject(httpd_req_t *req)
 {
+    if (!require_auth(req)) return ESP_OK;
     char *body = read_body(req, 256);
     if (!body) return send_json(req, "{\"ok\":false}");
     cJSON *j = cJSON_Parse(body);
@@ -415,6 +609,7 @@ static esp_err_t h_touch_inject(httpd_req_t *req)
 
 static esp_err_t h_wifi_connect(httpd_req_t *req)
 {
+    if (!require_auth(req)) return ESP_OK;
     char *body = read_body(req, 512);
     if (!body) return send_json(req, "{\"ok\":false,\"error\":\"Empty\"}");
     cJSON *j = cJSON_Parse(body);
@@ -440,12 +635,14 @@ static esp_err_t h_wifi_connect(httpd_req_t *req)
 
 static esp_err_t h_wifi_clear(httpd_req_t *req)
 {
+    if (!require_auth(req)) return ESP_OK;
     wifi_portal_clear_sta();
     return send_json(req, "{\"ok\":true}");
 }
 
 static esp_err_t h_wifi_saved(httpd_req_t *req)
 {
+    if (!require_auth(req)) return ESP_OK;
     char buf[1024];
     int n = wifi_portal_saved_json(buf, sizeof(buf));
     return send_json(req, n > 0 ? buf : "{\"saved\":[]}");
@@ -453,6 +650,7 @@ static esp_err_t h_wifi_saved(httpd_req_t *req)
 
 static esp_err_t h_wifi_forget(httpd_req_t *req)
 {
+    if (!require_auth(req)) return ESP_OK;
     char *body = read_body(req, 256);
     if (!body) return send_json(req, "{\"ok\":false}");
     cJSON *j = cJSON_Parse(body);
@@ -466,6 +664,7 @@ static esp_err_t h_wifi_forget(httpd_req_t *req)
 
 static esp_err_t h_wifi_scan(httpd_req_t *req)
 {
+    if (!require_auth(req)) return ESP_OK;
     char *buf = malloc(4096);
     if (!buf) return httpd_resp_send_500(req);
     int n = wifi_portal_scan_json(buf, 4096);
@@ -483,6 +682,7 @@ static void ota_reboot_task(void *arg)
 
 static esp_err_t h_ota_upload(httpd_req_t *req)
 {
+    if (!require_auth(req)) return ESP_OK;
     int total = req->content_len;
     if (total <= 65536 || total > 3500000) {
         httpd_resp_set_status(req, "400 Bad Request");
@@ -559,13 +759,39 @@ static esp_err_t h_ota_upload(httpd_req_t *req)
     return ESP_OK;
 }
 
+static int hex_nibble(char c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+    if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
+    return -1;
+}
+
 static esp_err_t h_uart_tx(httpd_req_t *req)
 {
-    char *body = read_body(req, 256);
+    if (!require_auth(req)) return ESP_OK;
+    char *body = read_body(req, 1024);
     if (body) {
         cJSON *j = cJSON_Parse(body);
         free(body);
         if (j) {
+            cJSON *rh = cJSON_GetObjectItem(j, "raw_hex");
+            if (rh && cJSON_IsString(rh) && rh->valuestring[0]) {
+                uint8_t raw[64];
+                size_t n = 0;
+                const char *p = rh->valuestring;
+                while (p[0] && p[1] && n < sizeof(raw)) {
+                    int hi = hex_nibble(p[0]);
+                    int lo = hex_nibble(p[1]);
+                    if (hi >= 0 && lo >= 0) {
+                        raw[n++] = (uint8_t)((hi << 4) | lo);
+                        p += 2;
+                    } else {
+                        p++;
+                    }
+                }
+                if (n > 0) usb_uart_send_raw(raw, n);
+            }
             cJSON *it = cJSON_GetObjectItem(j, "line");
             if (it && cJSON_IsString(it)) {
                 usb_uart_send_line(it->valuestring);
@@ -578,6 +804,7 @@ static esp_err_t h_uart_tx(httpd_req_t *req)
 
 static esp_err_t h_uart_ctrl(httpd_req_t *req)
 {
+    if (!require_auth(req)) return ESP_OK;
     char *body = read_body(req, 256);
     if (body) {
         cJSON *j = cJSON_Parse(body);
@@ -598,32 +825,27 @@ static esp_err_t h_uart_ctrl(httpd_req_t *req)
     return send_json(req, "{\"ok\":true}");
 }
 
-static esp_err_t h_usb_mode(httpd_req_t *req)
+static esp_err_t h_serial_baud(httpd_req_t *req)
 {
+    if (!require_auth(req)) return ESP_OK;
     char *body = read_body(req, 128);
-    deck_config_t cfg;
-    deck_config_get(&cfg);
     if (body) {
         cJSON *j = cJSON_Parse(body);
         free(body);
         if (j) {
-            cJSON *it = cJSON_GetObjectItem(j, "usbip_force");
-            if (it && cJSON_IsBool(it)) cfg.usbip_force = cJSON_IsTrue(it);
-            else cfg.usbip_force = !cfg.usbip_force;
+            cJSON *b = cJSON_GetObjectItem(j, "baud");
+            if (b && cJSON_IsNumber(b)) usb_uart_set_baudrate((uint32_t)b->valuedouble);
             cJSON_Delete(j);
         }
-    } else {
-        cfg.usbip_force = !cfg.usbip_force;
     }
-    deck_config_save(&cfg);
-    return send_json(req, cfg.usbip_force ? "{\"ok\":true,\"usbip_force\":true}" : "{\"ok\":true,\"usbip_force\":false}");
+    return send_json(req, "{\"ok\":true}");
 }
 
 esp_err_t web_server_start(void)
 {
     if (s_srv) return ESP_OK;
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
-    cfg.max_uri_handlers = 24;
+    cfg.max_uri_handlers = 26;
     cfg.stack_size = 10240;
     cfg.lru_purge_enable = true;
 
@@ -636,18 +858,21 @@ esp_err_t web_server_start(void)
 
     const httpd_uri_t uris[] = {
         { .uri = "/",                 .method = HTTP_GET,  .handler = h_index },
+        { .uri = "/api/auth/login",   .method = HTTP_POST, .handler = h_auth_login },
+        { .uri = "/api/auth/logout",  .method = HTTP_POST, .handler = h_auth_logout },
+        { .uri = "/api/cache/clear",  .method = HTTP_POST, .handler = h_cache_clear },
         { .uri = "/api/diag",         .method = HTTP_GET,  .handler = h_diag },
         { .uri = "/api/state",        .method = HTTP_GET,  .handler = h_state },
         { .uri = "/api/config",       .method = HTTP_GET,  .handler = h_config_get },
         { .uri = "/api/config",       .method = HTTP_POST, .handler = h_config_post },
-        { .uri = "/api/demo/alert",   .method = HTTP_POST, .handler = h_demo_alert },
         { .uri = "/api/telemetry",    .method = HTTP_POST, .handler = h_telemetry },
         { .uri = "/api/actions",      .method = HTTP_GET,  .handler = h_actions_poll },
         { .uri = "/api/action",       .method = HTTP_POST, .handler = h_action_post },
         { .uri = "/api/touch",        .method = HTTP_POST, .handler = h_touch_inject },
         { .uri = "/api/uart/tx",      .method = HTTP_POST, .handler = h_uart_tx },
+        { .uri = "/api/serial/send",  .method = HTTP_POST, .handler = h_uart_tx },
+        { .uri = "/api/serial/baud",  .method = HTTP_POST, .handler = h_serial_baud },
         { .uri = "/api/uart/ctrl",    .method = HTTP_POST, .handler = h_uart_ctrl },
-        { .uri = "/api/usb/mode",     .method = HTTP_POST, .handler = h_usb_mode },
         { .uri = "/api/wifi/connect", .method = HTTP_POST, .handler = h_wifi_connect },
         { .uri = "/api/wifi/clear",   .method = HTTP_POST, .handler = h_wifi_clear },
         { .uri = "/api/wifi/saved",   .method = HTTP_GET,  .handler = h_wifi_saved },
@@ -658,7 +883,7 @@ esp_err_t web_server_start(void)
     for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); i++) {
         httpd_register_uri_handler(s_srv, &uris[i]);
     }
-    ESP_LOGI(TAG, "Web server started on port 80");
+    ESP_LOGI(TAG, "Web server started on port 80 (Auth enabled)");
     return ESP_OK;
 }
 

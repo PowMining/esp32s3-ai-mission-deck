@@ -23,3 +23,5 @@ esp_err_t wifi_portal_forget_ssid(const char *ssid);
 int wifi_portal_saved_json(char *buf, size_t max_len);
 int wifi_portal_scan_json(char *buf, size_t max_len);
 void wifi_portal_set_ble_coex(bool ble_active);
+void wifi_portal_force_ap_on(void);
+bool wifi_portal_is_ap_enabled(void);
