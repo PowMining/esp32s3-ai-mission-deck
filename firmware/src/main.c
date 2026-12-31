@@ -197,8 +197,9 @@ static void ui_display_task(void *arg)
         uint32_t ver = mission_state_get_version();
         uint32_t uver = usb_uart_get_log_version();
         uint32_t rver = remote_term_get_version();
+        int redraw_mod = ui_cockpit_is_term_tab() ? 3 : 8;
         if (touched || ver != last_ver || uver != last_uart_ver || rver != last_rterm_ver ||
-            just_plugged || just_woke || (tick % 8 == 0)) {
+            just_plugged || just_woke || (tick % redraw_mod == 0)) {
             last_ver = ver;
             last_uart_ver = uver;
             last_rterm_ver = rver;

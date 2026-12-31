@@ -24,7 +24,9 @@ static ui_tab_t s_tab = UI_TAB_OVERVIEW;
 static bool s_dimmed = false;
 static bool s_font_menu_open = false;
 static bool s_web_forced = false;
-static bool s_term_hide_dock = false;
+static bool s_term_hide_dock = true;
+static bool s_vkbd_open = false;
+static bool s_vkbd_shift = false;
 static bool s_ip_modal_open = false;
 static char s_ip_edit[32] = {0};
 static volatile bool s_force_full_redraw = false;
@@ -36,9 +38,12 @@ static int s_mouse_x = UI_WIDTH / 2;
 static int s_mouse_y = UI_HEIGHT / 2;
 static uint8_t s_mouse_prev_btn = 0;
 static int64_t s_mouse_active_until_ms = 0;
-static mission_snapshot_t s_render_snap;
-static mission_snapshot_t s_touch_snap;
-static char s_term_vis[20][REMOTE_TERM_LINE_LEN];
+// Allocated in PSRAM in ui_cockpit_init() to free +12 KB of internal DRAM!
+static mission_snapshot_t *s_render_snap_p = NULL;
+static mission_snapshot_t *s_touch_snap_p = NULL;
+static char (*s_term_vis)[REMOTE_TERM_LINE_LEN] = NULL;
+#define s_render_snap (*s_render_snap_p)
+#define s_touch_snap  (*s_touch_snap_p)
 
 static bool hit(int tx, int ty, int x, int y, int w, int h)
 {
@@ -83,8 +88,23 @@ static void get_effective_snapshot(mission_snapshot_t *snap, bool *is_preview)
 
 void ui_cockpit_init(void)
 {
+    if (!s_render_snap_p) {
+        s_render_snap_p = heap_caps_calloc(1, sizeof(mission_snapshot_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!s_render_snap_p) s_render_snap_p = calloc(1, sizeof(mission_snapshot_t));
+    }
+    if (!s_touch_snap_p) {
+        s_touch_snap_p = heap_caps_calloc(1, sizeof(mission_snapshot_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!s_touch_snap_p) s_touch_snap_p = calloc(1, sizeof(mission_snapshot_t));
+    }
+    if (!s_term_vis) {
+        s_term_vis = heap_caps_calloc(20, REMOTE_TERM_LINE_LEN, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!s_term_vis) s_term_vis = calloc(20, REMOTE_TERM_LINE_LEN);
+    }
     s_tab = UI_TAB_OVERVIEW;
     s_dimmed = false;
+    s_term_hide_dock = true;
+    s_vkbd_open = false;
+    s_vkbd_shift = false;
     s_last_activity_ms = esp_timer_get_time() / 1000;
 }
 
@@ -131,7 +151,9 @@ void ui_cockpit_handle_boot_btn(int event_type)
         s_selected_svc = -1;
         s_font_menu_open = false;
         s_ip_modal_open = false;
+        s_vkbd_open = false;
         s_tab = (ui_tab_t)(((int)s_tab + 1) % 5);
+        if (s_tab == UI_TAB_UART) s_term_hide_dock = true;
         static const char *TNAME[5] = {"Overview", "Agents", "Services", "Terminal", "Settings"};
         char msg[48];
         snprintf(msg, sizeof(msg), "BOOT -> Tab: %s", TNAME[(int)s_tab]);
@@ -578,6 +600,104 @@ static void draw_ip_keypad_modal(void)
                       ICON_COUNT, COL_BLUE, "Save", COL_BLUE, 1);
 }
 
+// Compact 5-row Virtual QWERTY Keyboard for Mimo 720-S touch (y=252..474)
+static const char *VKBD_R0[12]   = {"1","2","3","4","5","6","7","8","9","0","-","/"};
+static const char *VKBD_R0S[12]  = {"!","@","#","$","%","^","&","*","(",")","_","?"};
+static const char *VKBD_R1[10]   = {"q","w","e","r","t","y","u","i","o","p"};
+static const char *VKBD_R1S[10]  = {"Q","W","E","R","T","Y","U","I","O","P"};
+static const char *VKBD_R2[10]   = {"a","s","d","f","g","h","j","k","l","."};
+static const char *VKBD_R2S[10]  = {"A","S","D","F","G","H","J","K","L",","};
+static const char *VKBD_R3[10]   = {"Sh","z","x","c","v","b","n","m",":","DEL"};
+static const char *VKBD_R3S[10]  = {"SH","Z","X","C","V","B","N","M",";","DEL"};
+
+static void draw_virtual_keyboard(void)
+{
+    ui_fb_fill_round_rect(10, 250, 780, 224, 12, COL_SURFACE);
+    ui_fb_draw_round_rect(10, 250, 780, 224, 12, COL_BORDER);
+
+    const char **r0 = s_vkbd_shift ? VKBD_R0S : VKBD_R0;
+    for (int i = 0; i < 12; i++) {
+        ui_fb_draw_button(16 + i * 64, 256, 60, 38, 8, COL_SURFACE2, COL_BORDER, ICON_COUNT, COL_TEXT, r0[i], COL_TEXT, 1);
+    }
+    const char **r1 = s_vkbd_shift ? VKBD_R1S : VKBD_R1;
+    for (int i = 0; i < 10; i++) {
+        ui_fb_draw_button(16 + i * 77, 299, 73, 38, 8, COL_SURFACE2, COL_BORDER, ICON_COUNT, COL_TEXT, r1[i], COL_TEXT, 1);
+    }
+    const char **r2 = s_vkbd_shift ? VKBD_R2S : VKBD_R2;
+    for (int i = 0; i < 10; i++) {
+        ui_fb_draw_button(16 + i * 77, 342, 73, 38, 8, COL_SURFACE2, COL_BORDER, ICON_COUNT, COL_TEXT, r2[i], COL_TEXT, 1);
+    }
+    const char **r3 = s_vkbd_shift ? VKBD_R3S : VKBD_R3;
+    for (int i = 0; i < 10; i++) {
+        bool is_sh = (i == 0 && s_vkbd_shift);
+        ui_fb_draw_button(16 + i * 77, 385, 73, 38, 8,
+                          is_sh ? COL_GREEN_DK : COL_SURFACE2,
+                          is_sh ? COL_GREEN : COL_BORDER,
+                          ICON_COUNT, is_sh ? COL_GREEN : COL_TEXT,
+                          r3[i], is_sh ? COL_GREEN : COL_TEXT, 1);
+    }
+    ui_fb_draw_button(16,  428, 66,  40, 8, COL_SURFACE2, COL_BORDER, ICON_COUNT, COL_TEXT, "^C",    COL_TEXT, 1);
+    ui_fb_draw_button(88,  428, 66,  40, 8, COL_SURFACE2, COL_BORDER, ICON_COUNT, COL_TEXT, "Tab",   COL_TEXT, 1);
+    ui_fb_draw_button(160, 428, 66,  40, 8, COL_SURFACE2, COL_BORDER, ICON_COUNT, COL_TEXT, "Esc",   COL_TEXT, 1);
+    ui_fb_draw_button(232, 428, 290, 40, 8, COL_SURFACE2, COL_BORDER, ICON_COUNT, COL_MUTED,"SPACE", COL_MUTED, 1);
+    ui_fb_draw_button(528, 428, 62,  40, 8, COL_SURFACE2, COL_BORDER, ICON_COUNT, COL_TEXT, "~",     COL_TEXT, 1);
+    ui_fb_draw_button(596, 428, 62,  40, 8, COL_SURFACE2, COL_BORDER, ICON_COUNT, COL_TEXT, "@",     COL_TEXT, 1);
+    ui_fb_draw_button(664, 428, 118, 40, 8, COL_BLUE_DK,  COL_BLUE,   ICON_COUNT, COL_BLUE, "Enter", COL_BLUE, 1);
+}
+
+static bool handle_virtual_keyboard_touch(int x, int y)
+{
+    if (y < 250) return false;
+    if (y >= 254 && y < 296) {
+        int i = (x - 16) / 64;
+        if (i >= 0 && i < 12) {
+            uint8_t ch = (uint8_t)(s_vkbd_shift ? VKBD_R0S[i][0] : VKBD_R0[i][0]);
+            remote_term_send_raw(&ch, 1);
+            s_vkbd_shift = false;
+            return true;
+        }
+    }
+    if (y >= 297 && y < 339) {
+        int i = (x - 16) / 77;
+        if (i >= 0 && i < 10) {
+            uint8_t ch = (uint8_t)(s_vkbd_shift ? VKBD_R1S[i][0] : VKBD_R1[i][0]);
+            remote_term_send_raw(&ch, 1);
+            s_vkbd_shift = false;
+            return true;
+        }
+    }
+    if (y >= 340 && y < 382) {
+        int i = (x - 16) / 77;
+        if (i >= 0 && i < 10) {
+            uint8_t ch = (uint8_t)(s_vkbd_shift ? VKBD_R2S[i][0] : VKBD_R2[i][0]);
+            remote_term_send_raw(&ch, 1);
+            s_vkbd_shift = false;
+            return true;
+        }
+    }
+    if (y >= 383 && y < 425) {
+        int i = (x - 16) / 77;
+        if (i == 0) { s_vkbd_shift = !s_vkbd_shift; return true; }
+        if (i == 9) { uint8_t b = 0x7F; remote_term_send_raw(&b, 1); return true; }
+        if (i >= 1 && i <= 8) {
+            uint8_t ch = (uint8_t)(s_vkbd_shift ? VKBD_R3S[i][0] : VKBD_R3[i][0]);
+            remote_term_send_raw(&ch, 1);
+            s_vkbd_shift = false;
+            return true;
+        }
+    }
+    if (y >= 426 && y < 474) {
+        if (hit(x, y, 16,  426, 66,  46)) { uint8_t b = 0x03; remote_term_send_raw(&b, 1); return true; }
+        if (hit(x, y, 88,  426, 66,  46)) { uint8_t b = 0x09; remote_term_send_raw(&b, 1); return true; }
+        if (hit(x, y, 160, 426, 66,  46)) { uint8_t b = 0x1B; remote_term_send_raw(&b, 1); return true; }
+        if (hit(x, y, 232, 426, 290, 46)) { uint8_t b = ' ';  remote_term_send_raw(&b, 1); return true; }
+        if (hit(x, y, 528, 426, 62,  46)) { uint8_t b = '~';  remote_term_send_raw(&b, 1); return true; }
+        if (hit(x, y, 596, 426, 62,  46)) { uint8_t b = '@';  remote_term_send_raw(&b, 1); return true; }
+        if (hit(x, y, 664, 426, 118, 46)) { uint8_t b = '\r'; remote_term_send_raw(&b, 1); return true; }
+    }
+    return true;
+}
+
 static void draw_tab_uart(const wifi_portal_status_t *wifi, const deck_config_t *cfg, bool fullscreen)
 {
     (void)wifi;
@@ -585,7 +705,6 @@ static void draw_tab_uart(const wifi_portal_status_t *wifi, const deck_config_t 
     remote_term_get_status(&rt);
     bool is_zorin = (cfg->term_mode == 1);
 
-    // Top Control Banner (y=50, h=38)
     ui_fb_fill_round_rect(14, 50, 772, 38, 10, COL_SURFACE);
     ui_fb_draw_round_rect(14, 50, 772, 38, 10, COL_BORDER);
 
@@ -593,69 +712,60 @@ static void draw_tab_uart(const wifi_portal_status_t *wifi, const deck_config_t 
     ui_fb_fill_circle(28, 69, 5, dot_col);
 
     if (!is_zorin) {
-        // Mode 0: Flasher Box TCP :2323 (shows clickable IP box + Baud button)
         ui_fb_draw_text(40, 61, "FLASHER", COL_BLUE, 1, 8);
-
-        // Clickable IP input box (x=114, y=54, w=232, h=30)
-        ui_fb_fill_round_rect(114, 54, 232, 30, 8, COL_BG);
-        ui_fb_draw_round_rect(114, 54, 232, 30, 8, cfg->flasher_ip[0] ? COL_BLUE : COL_ORANGE);
+        ui_fb_fill_round_rect(112, 54, 224, 30, 8, COL_BG);
+        ui_fb_draw_round_rect(112, 54, 224, 30, 8, cfg->flasher_ip[0] ? COL_BORDER : COL_ORANGE);
         char ip_lbl[44];
-        if (cfg->flasher_ip[0]) {
-            snprintf(ip_lbl, sizeof(ip_lbl), "IP: %s", cfg->flasher_ip);
-        } else {
-            snprintf(ip_lbl, sizeof(ip_lbl), "IP: Tap to set...");
-        }
-        ui_fb_draw_text(124, 61, ip_lbl, cfg->flasher_ip[0] ? COL_TEXT : COL_ORANGE, 1, 24);
+        if (cfg->flasher_ip[0]) snprintf(ip_lbl, sizeof(ip_lbl), "IP: %s", cfg->flasher_ip);
+        else snprintf(ip_lbl, sizeof(ip_lbl), "IP: Tap to set...");
+        ui_fb_draw_text(122, 61, ip_lbl, cfg->flasher_ip[0] ? COL_TEXT : COL_ORANGE, 1, 23);
 
-        // Baud pill (x=354, y=54, w=116, h=30) — neutral action button
         char b_lbl[20];
         snprintf(b_lbl, sizeof(b_lbl), "%lu bps", (unsigned long)(rt.flasher_baud ? rt.flasher_baud : 115200));
-        ui_fb_draw_button(354, 54, 116, 30, 8, COL_SURFACE2, COL_BORDER,
+        ui_fb_draw_button(342, 54, 112, 30, 8, COL_SURFACE2, COL_BORDER,
                           ICON_COUNT, COL_TEXT, b_lbl, COL_TEXT, 1);
     } else {
-        // Mode 1: Zorin PTY Shell (Flasher IP box hidden!)
         char zhdr[96];
-        snprintf(zhdr, sizeof(zhdr), "ZORIN SHELL (%s) - %.56s",
-                 cfg->cloud_mode ? "CLOUD" : "LAN",
+        snprintf(zhdr, sizeof(zhdr), "ZORIN SHELL - %.42s",
                  rt.connected ? rt.target : rt.state_msg);
-        ui_fb_draw_text(40, 61, zhdr, rt.connected ? COL_GREEN : COL_TEXT, 1, 52);
+        ui_fb_draw_text(40, 61, zhdr, rt.connected ? COL_GREEN : COL_TEXT, 1, 48);
     }
 
-    // Mode Toggle Pill (x=478, y=54, w=162, h=30) — clean neutral button
-    ui_fb_draw_button(478, 54, 162, 30, 8,
-                      COL_SURFACE2, COL_BORDER,
-                      ICON_COUNT, COL_TEXT,
-                      is_zorin ? "Mode: Zorin PTY" : "Mode: Flasher",
-                      COL_TEXT, 1);
+    ui_fb_draw_button(462, 54, 136, 30, 8,
+                      COL_SURFACE2, COL_BORDER, ICON_COUNT, COL_TEXT,
+                      is_zorin ? "Zorin PTY" : "Flasher", COL_TEXT, 1);
 
-    // Hide/Show Bottom Menu Toggle (x=648, y=54, w=130, h=30) — Green when Full-Screen ON, Gray when OFF
-    ui_fb_draw_button(648, 54, 130, 30, 8,
+    ui_fb_draw_button(604, 54, 72, 30, 8,
+                      s_vkbd_open ? COL_GREEN_DK : COL_SURFACE2,
+                      s_vkbd_open ? COL_GREEN : COL_BORDER,
+                      ICON_COUNT, s_vkbd_open ? COL_GREEN : COL_TEXT,
+                      "KB", s_vkbd_open ? COL_GREEN : COL_TEXT, 1);
+
+    ui_fb_draw_button(682, 54, 96, 30, 8,
                       fullscreen ? COL_GREEN_DK : COL_SURFACE2,
                       fullscreen ? COL_GREEN : COL_BORDER,
                       ICON_COUNT, fullscreen ? COL_GREEN : COL_TEXT,
-                      fullscreen ? "Show Menu" : "Full Screen",
-                      fullscreen ? COL_GREEN : COL_TEXT, 1);
+                      fullscreen ? "Menu" : "Full", fullscreen ? COL_GREEN : COL_TEXT, 1);
 
-    // Terminal Output Box (expands +56px taller when Bottom Dock is hidden!)
-    const int term_h = fullscreen ? 328 : 272;
-    const int max_lines = fullscreen ? 20 : 16;
+    const int term_h = s_vkbd_open ? 150 : (fullscreen ? 328 : 272);
+    const int max_lines = s_vkbd_open ? 9 : (fullscreen ? 20 : 16);
     const int btn_y = fullscreen ? 428 : 372;
 
     ui_fb_fill_round_rect(14, 94, 772, term_h, 12, COL_BLACK);
     ui_fb_draw_round_rect(14, 94, 772, term_h, 12, COL_BORDER);
 
-    int n = remote_term_copy_recent_lines(s_term_vis, max_lines);
+    bool cursor_on = ((esp_timer_get_time() / 500000LL) & 1) == 0;
+    int n = s_term_vis ? remote_term_copy_recent_lines(s_term_vis, max_lines) : 0;
     if (n == 0) {
         if (!is_zorin) {
-            ui_fb_draw_text(28, 120, "FLASHER BOX TERMINAL (Wi-Fi TCP :2323)", COL_BLUE, 1, 56);
-            ui_fb_draw_text(28, 146, cfg->flasher_ip[0] ? rt.state_msg : "1. Tap the IP box above to enter your ESP32-S3 Flasher Box IP.", COL_TEXT, 1, 78);
-            ui_fb_draw_text(28, 170, "2. Connects directly over Wi-Fi to Flasher Box UART (no USB Hub needed!).", COL_MUTED, 1, 78);
-            ui_fb_draw_text(28, 194, "3. Type live with your BLE Keyboard or tap quick keys below.", COL_MUTED, 1, 78);
+            ui_fb_draw_text(28, 114, "FLASHER BOX TERMINAL (Wi-Fi TCP :2323)", COL_BLUE, 1, 56);
+            ui_fb_draw_text(28, 138, cfg->flasher_ip[0] ? rt.state_msg : "Tap IP box above to enter Flasher Box IP.", COL_TEXT, 1, 78);
         } else {
-            ui_fb_draw_text(28, 120, "ZORIN INTERACTIVE TERMINAL (PTY / SSH)", COL_PURPLE, 1, 56);
-            ui_fb_draw_text(28, 146, rt.state_msg, COL_TEXT, 1, 78);
-            ui_fb_draw_text(28, 170, "Run any Zorin command or SSH to LAN devices (ssh user@192.168.x.x).", COL_MUTED, 1, 78);
-            ui_fb_draw_text(28, 194, "Tap 'Full Screen' above to hide Bottom Menu for extra terminal height.", COL_MUTED, 1, 78);
+            ui_fb_draw_text(28, 114, "ZORIN INTERACTIVE SHELL (PTY / SSH)", COL_TEXT, 1, 56);
+            ui_fb_draw_text(28, 138, rt.state_msg, COL_MUTED, 1, 78);
+        }
+        if (cursor_on) {
+            ui_fb_fill_rect(28, 162, 8, 13, COL_GREEN);
         }
     } else {
         for (int i = 0; i < n; i++) {
@@ -671,18 +781,28 @@ static void draw_tab_uart(const wifi_portal_status_t *wifi, const deck_config_t 
             }
             ui_fb_draw_text(24, 100 + i * 16, s_term_vis[i], col, 1, 92);
         }
+        if (cursor_on) {
+            int last_y = 100 + (n - 1) * 16;
+            int cw = ui_fb_measure_text(s_term_vis[n - 1], 1);
+            int cx = 24 + cw + 2;
+            if (cx > 770) cx = 770;
+            ui_fb_fill_rect(cx, last_y + 1, 8, 13, COL_GREEN);
+        }
     }
 
-    // Quick Shortcut Row (8 clean monochrome buttons; ONLY active Pause state highlights orange)
-    bool paused = remote_term_is_paused();
-    const char *q_lbl[8] = {"^C", "^D", "^L", "Tab", "Esc", "Enter", paused ? "Paused" : "Pause", "Clear"};
-    for (int i = 0; i < 8; i++) {
-        int bx = 14 + i * 97;
-        bool is_paused_on = (i == 6 && paused);
-        uint16_t bg = is_paused_on ? COL_ORANGE_DK : COL_SURFACE2;
-        uint16_t bd = is_paused_on ? COL_ORANGE : COL_BORDER;
-        uint16_t fg = is_paused_on ? COL_ORANGE : COL_TEXT;
-        ui_fb_draw_button(bx, btn_y, 91, 40, 10, bg, bd, ICON_COUNT, fg, q_lbl[i], fg, 1);
+    if (s_vkbd_open) {
+        draw_virtual_keyboard();
+    } else {
+        bool paused = remote_term_is_paused();
+        const char *q_lbl[8] = {"^C", "^D", "^L", "Tab", "Esc", "Enter", paused ? "Paused" : "Pause", "Clear"};
+        for (int i = 0; i < 8; i++) {
+            int bx = 14 + i * 97;
+            bool is_paused_on = (i == 6 && paused);
+            uint16_t bg = is_paused_on ? COL_ORANGE_DK : COL_SURFACE2;
+            uint16_t bd = is_paused_on ? COL_ORANGE : COL_BORDER;
+            uint16_t fg = is_paused_on ? COL_ORANGE : COL_TEXT;
+            ui_fb_draw_button(bx, btn_y, 91, 40, 10, bg, bd, ICON_COUNT, fg, q_lbl[i], fg, 1);
+        }
     }
 }
 
@@ -947,7 +1067,7 @@ void ui_cockpit_render(void)
     ui_fb_clear(COL_BG);
     draw_top_bar(&s_render_snap, is_preview, &wifi, &cfg);
 
-    bool hide_dock = (s_tab == UI_TAB_UART && s_term_hide_dock);
+    bool hide_dock = (s_tab == UI_TAB_UART && (s_term_hide_dock || s_vkbd_open));
 
     switch (s_tab) {
     case UI_TAB_AGENTS:   draw_tab_agents(&s_render_snap); break;
@@ -1181,16 +1301,17 @@ void ui_cockpit_handle_touch(int x, int y)
         return;
     }
 
-    // Bottom Dock (5 tabs + Sleep) — only active when not hidden in Term Full-Screen
-    bool hide_dock = (s_tab == UI_TAB_UART && s_term_hide_dock);
+    // Bottom Dock (5 tabs + Sleep) — only active when not hidden in Term Full-Screen / Virtual KB
+    bool hide_dock = (s_tab == UI_TAB_UART && (s_term_hide_dock || s_vkbd_open));
     if (!hide_dock && y >= 422) {
         s_font_menu_open = false;
         s_selected_svc = -1;
         s_ip_modal_open = false;
+        s_vkbd_open = false;
         if (hit(x, y, 12, 430, 136, 42))  { s_tab = UI_TAB_OVERVIEW; return; }
         if (hit(x, y, 156, 430, 136, 42)) { s_tab = UI_TAB_AGENTS; return; }
         if (hit(x, y, 300, 430, 136, 42)) { s_tab = UI_TAB_SERVICES; return; }
-        if (hit(x, y, 444, 430, 136, 42)) { s_tab = UI_TAB_UART; return; }
+        if (hit(x, y, 444, 430, 136, 42)) { s_tab = UI_TAB_UART; s_term_hide_dock = true; return; }
         if (hit(x, y, 588, 430, 136, 42)) { s_tab = UI_TAB_SETTINGS; return; }
         if (hit(x, y, 732, 430, 56, 42))  { s_dimmed = true; mimo_usb_set_blank(true); return; }
     }
@@ -1201,20 +1322,20 @@ void ui_cockpit_handle_touch(int x, int y)
         deck_config_get(&cfg);
         bool is_zorin = (cfg.term_mode == 1);
 
-        // Top Bar controls (y=50..88)
-        if (!is_zorin && hit(x, y, 114, 52, 232, 34)) {
+        if (!is_zorin && hit(x, y, 112, 52, 224, 34)) {
             snprintf(s_ip_edit, sizeof(s_ip_edit), "%s", cfg.flasher_ip);
+            s_vkbd_open = false;
             s_ip_modal_open = true;
             return;
         }
-        if (!is_zorin && hit(x, y, 354, 52, 116, 34)) {
+        if (!is_zorin && hit(x, y, 342, 52, 112, 34)) {
             remote_term_status_t rt = {0};
             remote_term_get_status(&rt);
             uint32_t next_b = (rt.flasher_baud == 115200) ? 921600 : (rt.flasher_baud == 921600 ? 9600 : 115200);
             remote_term_set_flasher_baud(next_b);
             return;
         }
-        if (hit(x, y, 478, 52, 162, 34)) {
+        if (hit(x, y, 462, 52, 136, 34)) {
             cfg.term_mode = is_zorin ? 0 : 1;
             deck_config_save(&cfg);
             remote_term_clear();
@@ -1222,15 +1343,25 @@ void ui_cockpit_handle_touch(int x, int y)
             show_boot_toast(cfg.term_mode == 1 ? "Mode: Zorin PTY Shell" : "Mode: Flasher Box :2323", 2000);
             return;
         }
-        if (hit(x, y, 648, 52, 130, 34)) {
+        if (hit(x, y, 604, 52, 72, 34)) {
+            s_vkbd_open = !s_vkbd_open;
+            if (s_vkbd_open) s_term_hide_dock = true;
+            s_force_full_redraw = true;
+            return;
+        }
+        if (hit(x, y, 682, 52, 96, 34)) {
+            s_vkbd_open = false;
             s_term_hide_dock = !s_term_hide_dock;
             s_force_full_redraw = true;
             return;
         }
 
-        // Quick Shortcut Row (8 buttons at btn_y)
+        if (s_vkbd_open && handle_virtual_keyboard_touch(x, y)) {
+            return;
+        }
+
         const int btn_y = hide_dock ? 428 : 372;
-        if (y >= btn_y && y < btn_y + 44) {
+        if (!s_vkbd_open && y >= btn_y && y < btn_y + 44) {
             for (int i = 0; i < 8; i++) {
                 int bx = 14 + i * 97;
                 if (hit(x, y, bx, btn_y, 91, 42)) {

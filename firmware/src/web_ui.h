@@ -4,7 +4,7 @@ static const char WEB_UI_HTML[] = R"HTML(<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
 <title>Mission Deck · OS 27</title>
 <style>
 :root{
@@ -12,150 +12,145 @@ static const char WEB_UI_HTML[] = R"HTML(<!doctype html>
   --sans:-apple-system,BlinkMacSystemFont,"SF Pro Display","SF Pro Text","Helvetica Neue",sans-serif;
   --mono:"SF Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
   --bg:#06070a;
-  --glass:rgba(28,30,36,.56);
-  --glass2:rgba(44,46,54,.52);
-  --glass-hi:rgba(255,255,255,.15);
+  --glass:rgba(28,30,36,.62);
   --bd:rgba(255,255,255,.10);
   --bd-hi:rgba(255,255,255,.20);
   --txt:#f5f6f8;--mut:#9498a4;--dim:#636773;
   --blue:#0a84ff;--green:#30d158;--orange:#ff9f0a;--red:#ff453a;
-  --r:22px;
+  --nav-h:58px;
 }
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html,body{margin:0;padding:0;min-height:100vh;font-family:var(--sans);color:var(--txt);background:var(--bg);-webkit-font-smoothing:antialiased}
+body{padding-top:calc(var(--nav-h) + env(safe-area-inset-top) + 12px);padding-bottom:32px}
 body::before{
   content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;
   background:
-    radial-gradient(60% 45% at 18% 0%,rgba(10,132,255,.18),transparent 65%),
-    radial-gradient(50% 40% at 85% 5%,rgba(48,209,88,.10),transparent 65%),
-    radial-gradient(60% 50% at 50% 100%,rgba(94,92,230,.12),transparent 70%);
+    radial-gradient(60% 45% at 15% 0%,rgba(10,132,255,.16),transparent 65%),
+    radial-gradient(50% 40% at 88% 5%,rgba(48,209,88,.09),transparent 65%),
+    radial-gradient(60% 50% at 50% 100%,rgba(94,92,230,.10),transparent 70%);
 }
 .glass{
   background:var(--glass);
-  backdrop-filter:blur(34px) saturate(185%);
-  -webkit-backdrop-filter:blur(34px) saturate(185%);
+  backdrop-filter:blur(32px) saturate(185%);
+  -webkit-backdrop-filter:blur(32px) saturate(185%);
   border:1px solid var(--bd);
-  box-shadow:inset 0 1px 0 rgba(255,255,255,.14),0 14px 40px rgba(0,0,0,.38);
-  border-radius:var(--r);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.13),0 10px 30px rgba(0,0,0,.35);
+  border-radius:18px;
 }
 
-/* Floating OS 27 Capsule Navbar */
-.nav-wrap{position:sticky;top:12px;z-index:30;max-width:980px;margin:12px auto 0;padding:0 14px}
-.nav{
-  display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;
-  padding:8px 12px;border-radius:999px;
-  background:rgba(24,26,32,.68);
-  backdrop-filter:blur(40px) saturate(200%);
-  -webkit-backdrop-filter:blur(40px) saturate(200%);
-  border:1px solid rgba(255,255,255,.14);
-  box-shadow:inset 0 1px 0 rgba(255,255,255,.20),0 12px 34px rgba(0,0,0,.45);
+/* Fixed OS 27 Top Bar — stays pinned on Mac & iPad Air 4 when scrolling/typing */
+.topbar{
+  position:fixed;top:0;left:0;right:0;z-index:50;
+  padding:calc(8px + env(safe-area-inset-top)) 16px 8px;
+  background:rgba(12,13,18,.78);
+  backdrop-filter:blur(36px) saturate(200%);
+  -webkit-backdrop-filter:blur(36px) saturate(200%);
+  border-bottom:1px solid rgba(255,255,255,.10);
 }
-.brand{display:flex;align-items:center;gap:9px;padding-left:6px;font-weight:600;font-size:14.5px;letter-spacing:-.015em}
+.nav-in{
+  max-width:960px;margin:0 auto;height:40px;
+  display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:nowrap;
+}
+.brand{display:flex;align-items:center;gap:8px;font-weight:600;font-size:14px;white-space:nowrap;min-width:0}
 .dot{width:8px;height:8px;border-radius:50%;background:var(--dim);flex-shrink:0}
-.dot.live{background:var(--green);box-shadow:0 0 10px var(--green)}
+.dot.live{background:var(--green);box-shadow:0 0 8px var(--green)}
 .dot.err{background:var(--red)}
-.ver{font-size:11px;font-weight:600;color:var(--mut);font-family:var(--mono);padding:2px 8px;border-radius:999px;background:rgba(255,255,255,.07)}
-.seg{display:inline-flex;background:rgba(0,0,0,.34);padding:3px;border-radius:999px;border:1px solid rgba(255,255,255,.08)}
-.seg button{border:0;background:transparent;color:var(--mut);padding:6px 15px;border-radius:999px;font-size:13px;font-weight:600;cursor:pointer;transition:.18s}
-.seg button.on{background:rgba(255,255,255,.16);color:#fff;box-shadow:inset 0 1px 0 rgba(255,255,255,.22)}
-.nav-r{display:flex;align-items:center;gap:8px}
-.chip{display:inline-flex;align-items:center;gap:6px;padding:5px 11px;border-radius:999px;font-size:11.5px;font-weight:600;color:var(--mut);background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.08);font-variant-numeric:tabular-nums}
+.ver{font-size:10.5px;font-weight:600;color:var(--mut);font-family:var(--mono);padding:2px 7px;border-radius:999px;background:rgba(255,255,255,.07)}
+.seg{display:inline-flex;background:rgba(255,255,255,.06);padding:3px;border-radius:999px;border:1px solid rgba(255,255,255,.09);flex-shrink:0}
+.seg button{border:0;background:transparent;color:var(--mut);padding:5px 14px;border-radius:999px;font-size:12.5px;font-weight:600;cursor:pointer;transition:.15s;white-space:nowrap}
+.seg button.on{background:rgba(255,255,255,.16);color:#fff;box-shadow:inset 0 1px 0 rgba(255,255,255,.2)}
+.nav-r{display:flex;align-items:center;gap:7px;flex-shrink:0}
+.chip{display:inline-flex;align-items:center;gap:5px;padding:4px 9px;border-radius:999px;font-size:11px;font-weight:600;color:var(--mut);background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.08);font-variant-numeric:tabular-nums;white-space:nowrap}
 
-main{max-width:980px;margin:16px auto 48px;padding:0 14px;display:grid;gap:14px}
-.pane{display:none}.pane.on{display:grid;gap:14px}
-.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(310px,1fr));gap:14px}
-.card{padding:18px}
-.card-hd{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:14px}
-.card-hd h2{margin:0;font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.07em;color:var(--mut)}
+main{max-width:960px;margin:0 auto;padding:0 16px;display:grid;gap:12px}
+.pane{display:none}.pane.on{display:grid;gap:12px}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.card{padding:15px}
+.card-hd{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:11px}
+.card-hd h2{margin:0;font-size:11.5px;font-weight:700;text-transform:uppercase;letter-spacing:.07em;color:var(--mut)}
 .row{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
 
-/* Metrics */
-.kpi-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px}
-.kpi{background:rgba(0,0,0,.32);border:1px solid rgba(255,255,255,.07);border-radius:16px;padding:12px 13px}
-.kpi .k{font-size:10.5px;font-weight:600;color:var(--mut);letter-spacing:.04em;text-transform:uppercase}
-.kpi .v{font-size:21px;font-weight:700;font-family:var(--mono);font-variant-numeric:tabular-nums;margin-top:4px;letter-spacing:-.02em}
-.kpi .sub{font-size:11px;color:var(--dim);margin-top:2px}
+.kpi-grid{display:grid;grid-template-columns:repeat(5,1fr);gap:8px}
+.kpi{background:rgba(0,0,0,.32);border:1px solid rgba(255,255,255,.07);border-radius:13px;padding:10px 11px}
+.kpi .k{font-size:10px;font-weight:600;color:var(--mut);letter-spacing:.04em;text-transform:uppercase}
+.kpi .v{font-size:18px;font-weight:700;font-family:var(--mono);font-variant-numeric:tabular-nums;margin-top:3px}
+.kpi .sub{font-size:10.5px;color:var(--dim);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 
-/* Lists & Rows */
-.list-row{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:9px 0;border-bottom:1px solid rgba(255,255,255,.06);font-size:13px}
+.list-row{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:7px 0;border-bottom:1px solid rgba(255,255,255,.06);font-size:12.5px}
 .list-row:last-child{border-bottom:0;padding-bottom:0}
-.badge{padding:3px 9px;border-radius:999px;font-size:11px;font-weight:600;font-family:var(--mono);background:rgba(255,255,255,.08);color:var(--mut)}
+.badge{padding:2px 8px;border-radius:999px;font-size:10.5px;font-weight:600;font-family:var(--mono);background:rgba(255,255,255,.08);color:var(--mut);white-space:nowrap}
 .badge.on{background:rgba(48,209,88,.18);color:var(--green)}
 .badge.warn{background:rgba(255,159,10,.20);color:var(--orange)}
 .badge.err{background:rgba(255,69,58,.18);color:var(--red)}
 
 /* Strict Apple Button System: Neutral Glass = Action/OFF, Green = ON, Blue = Primary CTA */
 .btn{
-  border:1px solid rgba(255,255,255,.12);
-  background:rgba(255,255,255,.08);
-  color:var(--txt);padding:8px 14px;border-radius:999px;
-  font-size:12.5px;font-weight:600;cursor:pointer;
-  display:inline-flex;align-items:center;justify-content:center;gap:6px;transition:.15s;
+  border:1px solid rgba(255,255,255,.12);background:rgba(255,255,255,.08);
+  color:var(--txt);height:32px;padding:0 12px;border-radius:999px;
+  font-size:12px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:5px;transition:.15s;white-space:nowrap;
 }
 .btn:hover{background:rgba(255,255,255,.15);border-color:var(--bd-hi)}
-.btn.sm{padding:5px 11px;font-size:11.5px}
+.btn.sm{height:28px;padding:0 10px;font-size:11.5px}
 .btn.primary{background:var(--blue);border-color:var(--blue);color:#fff}
-.btn.primary:hover{filter:brightness(1.1)}
 .btn.on{background:rgba(48,209,88,.18);border-color:rgba(48,209,88,.55);color:var(--green)}
 .btn.warn{background:rgba(255,159,10,.18);border-color:rgba(255,159,10,.55);color:var(--orange)}
 .btn.danger{background:rgba(255,69,58,.16);border-color:rgba(255,69,58,.45);color:var(--red)}
 
-/* Form Controls */
-.fgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}
-.field{display:grid;gap:5px}
-.field label{font-size:11.5px;color:var(--mut);font-weight:600}
+/* Compact Controls tuned for Mac & iPad Air 4 */
+.fgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px}
+.field{display:grid;gap:4px}
+.field label{font-size:11px;color:var(--mut);font-weight:600}
 input,select,textarea{
-  background:rgba(0,0,0,.38);border:1px solid rgba(255,255,255,.11);color:var(--txt);
-  padding:9px 12px;border-radius:12px;font-size:13px;width:100%;font-family:var(--sans);outline:none;transition:.15s;
+  background:rgba(0,0,0,.40);border:1px solid rgba(255,255,255,.11);color:var(--txt);
+  height:34px;padding:0 10px;border-radius:10px;font-size:12.5px;width:100%;font-family:var(--sans);outline:none;transition:.15s;
 }
-input:focus,select:focus,textarea:focus{border-color:var(--blue);box-shadow:0 0 0 3px rgba(10,132,255,.18)}
-textarea{font-family:var(--mono);resize:vertical}
+input[type=range]{height:28px;padding:0;background:transparent;border:0}
+input[type=file]{padding:5px 8px;height:34px;font-size:12px}
+input:focus,select:focus,textarea:focus{border-color:var(--blue);box-shadow:0 0 0 2px rgba(10,132,255,.22)}
+textarea{height:auto;padding:7px 10px;font-family:var(--mono);font-size:12px;resize:vertical}
 
-/* OS 27 Collapsible Accordion Sections */
+/* Collapsible Settings Accordions */
 details.acc{
-  background:var(--glass);
-  backdrop-filter:blur(34px) saturate(185%);
-  -webkit-backdrop-filter:blur(34px) saturate(185%);
-  border:1px solid var(--bd);
-  box-shadow:inset 0 1px 0 rgba(255,255,255,.12);
-  border-radius:20px;overflow:hidden;
+  background:var(--glass);backdrop-filter:blur(32px) saturate(185%);-webkit-backdrop-filter:blur(32px) saturate(185%);
+  border:1px solid var(--bd);box-shadow:inset 0 1px 0 rgba(255,255,255,.12);border-radius:16px;overflow:hidden;
 }
 details.acc summary{
-  list-style:none;cursor:pointer;padding:15px 18px;
-  display:flex;align-items:center;justify-content:space-between;gap:12px;
-  font-size:14px;font-weight:600;user-select:none;
+  list-style:none;cursor:pointer;padding:13px 16px;display:flex;align-items:center;justify-content:space-between;gap:10px;
+  font-size:13.5px;font-weight:600;user-select:none;
 }
 details.acc summary::-webkit-details-marker{display:none}
-details.acc summary .s-sub{font-size:12px;color:var(--mut);font-weight:500;margin-left:auto;margin-right:8px}
-details.acc summary .chev{color:var(--mut);font-size:12px;transition:transform .2s}
+details.acc summary .s-sub{font-size:11.5px;color:var(--mut);font-weight:500;margin-left:auto;margin-right:6px}
+details.acc summary .chev{color:var(--mut);font-size:11px;transition:transform .2s}
 details.acc[open] summary .chev{transform:rotate(90deg);color:var(--txt)}
 details.acc[open] summary{border-bottom:1px solid rgba(255,255,255,.07)}
-.acc-body{padding:16px 18px;display:grid;gap:12px}
+.acc-body{padding:14px 16px;display:grid;gap:10px}
 
-/* Terminal / Logs */
+/* Terminal */
 .term{
-  background:#050608;border:1px solid rgba(255,255,255,.10);border-radius:16px;
-  padding:12px 14px;font-family:var(--mono);font-size:12px;line-height:1.5;
-  color:#d6d8e0;overflow:auto;white-space:pre-wrap;min-height:240px;max-height:380px;
+  background:#050608;border:1px solid rgba(255,255,255,.10);border-radius:14px;
+  padding:10px 12px;font-family:var(--mono);font-size:12px;line-height:1.45;
+  color:#d6d8e0;overflow:auto;white-space:pre-wrap;height:calc(100vh - 280px);min-height:220px;max-height:460px;
 }
 .ln-err{color:#ff6961}.ln-wrn{color:#ffd60a}.ln-ok{color:#30d158}.ln-tx{color:#64d2ff}
-.qkeys{display:flex;flex-wrap:wrap;gap:6px}
+.qkeys{display:flex;flex-wrap:wrap;gap:5px;align-items:center}
+.cmd-bar{display:flex;gap:7px;align-items:center}
+.cmd-bar input{flex:1;height:36px;font-family:var(--mono);font-size:12.5px}
 
-/* Agents */
-.agent{background:rgba(0,0,0,.28);border:1px solid rgba(255,255,255,.08);border-radius:15px;padding:12px;margin-bottom:8px}
+.agent{background:rgba(0,0,0,.28);border:1px solid rgba(255,255,255,.08);border-radius:13px;padding:10px 12px;margin-bottom:7px}
 .agent.wait{border-color:rgba(255,159,10,.65);background:rgba(255,159,10,.08)}
 
-/* OS 27 Login Modal */
 #loginOverlay{
   position:fixed;inset:0;z-index:99;display:none;align-items:center;justify-content:center;padding:20px;
-  background:rgba(4,5,8,.78);backdrop-filter:blur(42px) saturate(180%);-webkit-backdrop-filter:blur(42px) saturate(180%);
+  background:rgba(4,5,8,.80);backdrop-filter:blur(42px);-webkit-backdrop-filter:blur(42px);
 }
 #loginOverlay.show{display:flex}
-.login-card{width:100%;max-width:340px;padding:30px 26px;text-align:center}
-.lock-ic{
-  width:52px;height:52px;border-radius:16px;margin:0 auto 14px;
-  display:flex;align-items:center;justify-content:center;
-  background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.15);color:#fff;
+.login-card{width:100%;max-width:320px;padding:26px 22px;text-align:center}
+
+@media (max-width:780px){
+  .kpi-grid{grid-template-columns:repeat(3,1fr)}
+  .grid2{grid-template-columns:1fr}
+  .chip.hide-sm,.ver{display:none}
+  .seg button{padding:5px 11px;font-size:12px}
 }
 </style>
 </head>
@@ -163,23 +158,20 @@ details.acc[open] summary{border-bottom:1px solid rgba(255,255,255,.07)}
 
 <div id="loginOverlay">
   <div class="glass login-card">
-    <div class="lock-ic">
-      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-    </div>
-    <div style="font-size:19px;font-weight:700;letter-spacing:-.02em;margin-bottom:4px">Mission Deck</div>
-    <div style="font-size:12.5px;color:var(--mut);margin-bottom:18px">Enter password to unlock dashboard</div>
-    <input id="loginPass" type="password" placeholder="Password" style="text-align:center;margin-bottom:12px" onkeydown="if(event.key==='Enter')doLogin()">
-    <button class="btn primary" style="width:100%;padding:10px" onclick="doLogin()">Unlock</button>
-    <div id="loginErr" style="font-size:12px;color:var(--red);margin-top:10px;min-height:16px"></div>
+    <div style="font-size:18px;font-weight:700;margin-bottom:4px">Mission Deck</div>
+    <div style="font-size:12px;color:var(--mut);margin-bottom:16px">Enter password to unlock</div>
+    <input id="loginPass" type="password" placeholder="Password" style="text-align:center;margin-bottom:10px;height:36px" onkeydown="if(event.key==='Enter')doLogin()">
+    <button class="btn primary" style="width:100%;height:36px" onclick="doLogin()">Unlock</button>
+    <div id="loginErr" style="font-size:11.5px;color:var(--red);margin-top:8px;min-height:15px"></div>
   </div>
 </div>
 
-<div class="nav-wrap">
-  <nav class="nav">
+<header class="topbar">
+  <div class="nav-in">
     <div class="brand">
       <span class="dot" id="dStatus"></span>
       <span id="pHost">Mission Deck</span>
-      <span class="ver" id="pVer">v3.7.3</span>
+      <span class="ver" id="pVer">v3.8.0</span>
     </div>
     <div class="seg">
       <button class="on" id="tabDash" onclick="setTab('dash')">Overview</button>
@@ -187,11 +179,11 @@ details.acc[open] summary{border-bottom:1px solid rgba(255,255,255,.07)}
       <button id="tabSet" onclick="setTab('set')">Settings</button>
     </div>
     <div class="nav-r">
-      <span class="chip" id="pQuick">--</span>
-      <button class="btn sm" onclick="doLogout()" title="Logout">Lock</button>
+      <span class="chip hide-sm" id="pQuick">--</span>
+      <button class="btn sm" onclick="doLogout()">Lock</button>
     </div>
-  </nav>
-</div>
+  </div>
+</header>
 
 <main>
   <!-- TAB 1: OVERVIEW -->
@@ -201,60 +193,54 @@ details.acc[open] summary{border-bottom:1px solid rgba(255,255,255,.07)}
     <div class="glass card">
       <div class="card-hd">
         <h2>System &amp; Hardware</h2>
-        <span style="font-size:12px;color:var(--mut);font-family:var(--mono)" id="clockStr">--:--</span>
+        <span style="font-size:11.5px;color:var(--mut);font-family:var(--mono)" id="clockStr">--:--</span>
       </div>
       <div class="kpi-grid">
-        <div class="kpi"><div class="k">CPU</div><div class="v" id="sCpu">--%</div><div class="sub" id="sUp">Uptime --</div></div>
+        <div class="kpi"><div class="k">CPU</div><div class="v" id="sCpu">--%</div><div class="sub" id="sUp">Up --</div></div>
         <div class="kpi"><div class="k">Memory</div><div class="v" id="sRam">--%</div><div class="sub" id="sDisk">Disk --</div></div>
-        <div class="kpi"><div class="k">Server Temp</div><div class="v" id="sTemp">--C</div><div class="sub" id="pMode">Offline</div></div>
-        <div class="kpi"><div class="k">ESP32 / 3S</div><div class="v" id="pBatt">--</div><div class="sub" id="pEspT">ESP --C</div></div>
-        <div class="kpi"><div class="k">Mimo 720-S</div><div class="v" id="pMimo" style="font-size:16px">--</div><div class="sub" id="pDram">DRAM -- KB</div></div>
+        <div class="kpi"><div class="k">Server</div><div class="v" id="sTemp">--C</div><div class="sub" id="pMode">Offline</div></div>
+        <div class="kpi"><div class="k">3S / ESP</div><div class="v" id="pBatt">--</div><div class="sub" id="pEspT">ESP --C</div></div>
+        <div class="kpi"><div class="k">Mimo</div><div class="v" id="pMimo" style="font-size:14.5px">--</div><div class="sub" id="pDram">DRAM --</div></div>
       </div>
     </div>
 
     <div class="grid2">
       <div class="glass card">
         <div class="card-hd"><h2>AI Agents</h2><span class="badge" id="agCnt">0</span></div>
-        <div id="agentList" style="color:var(--mut);font-size:13px">No active agents.</div>
+        <div id="agentList" style="color:var(--mut);font-size:12.5px">No active agents.</div>
       </div>
       <div class="glass card">
         <div class="card-hd"><h2>Services &amp; Schedule</h2><span class="badge" id="svcCnt">0</span></div>
-        <div id="svcList" style="color:var(--mut);font-size:13px">Loading...</div>
-        <div style="height:10px"></div>
-        <div id="schedList" style="color:var(--mut);font-size:12.5px"></div>
+        <div id="svcList" style="color:var(--mut);font-size:12.5px">Loading...</div>
+        <div style="height:8px"></div>
+        <div id="schedList" style="color:var(--mut);font-size:12px"></div>
       </div>
     </div>
 
     <details class="acc">
-      <summary>
-        <span>Activity Log</span>
-        <span class="s-sub" id="logCnt">0 entries</span>
-        <span class="chev">&#9656;</span>
-      </summary>
-      <div class="acc-body">
-        <div class="term" id="logBox" style="min-height:120px;max-height:220px">...</div>
-      </div>
+      <summary><span>Activity Log</span><span class="s-sub" id="logCnt">0</span><span class="chev">&#9656;</span></summary>
+      <div class="acc-body"><div class="term" id="logBox" style="height:150px;min-height:110px">...</div></div>
     </details>
   </section>
 
-  <!-- TAB 2: TERMINAL (SERIAL MONITOR PRO) -->
+  <!-- TAB 2: DIRECT USB-UART SERIAL MONITOR PRO -->
   <section class="pane" id="pane-ser">
-    <div class="glass card" style="display:grid;gap:12px">
+    <div class="glass card" style="display:grid;gap:9px">
       <div class="row">
-        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-          <span class="badge" id="uUartBadge">IDLE</span>
-          <span style="font-size:12.5px;color:var(--mut)" id="uChipInfo">USB-UART · TCP :2323</span>
+        <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap">
+          <span class="badge" id="uUartBadge">USB OTG IDLE</span>
+          <span style="font-size:12px;color:var(--mut)" id="uChipInfo">Direct USB-UART (Unplug Mimo &amp; plug UART into OTG)</span>
           <span class="chip" id="uBytes">0 / 0 B</span>
         </div>
-        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
-          <select id="uBaudSel" onchange="setUartBaud(this.value)" style="width:auto;padding:6px 10px;border-radius:999px">
+        <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center">
+          <select id="uBaudSel" onchange="setUartBaud(this.value)" style="width:auto;height:28px;padding:0 8px;border-radius:999px;font-size:11.5px">
             <option value="9600">9600</option>
             <option value="57600">57600</option>
             <option value="115200" selected>115200</option>
             <option value="460800">460800</option>
             <option value="921600">921600</option>
           </select>
-          <input id="serFilter" placeholder="Filter..." style="width:150px;padding:6px 12px;border-radius:999px" oninput="renderSerial()">
+          <input id="serFilter" placeholder="Filter..." style="width:120px;height:28px;border-radius:999px;font-size:11.5px" oninput="renderSerial()">
           <button class="btn sm" id="btnUartPause" onclick="uartCtrl('pause')">Pause</button>
           <button class="btn sm" onclick="uartCtrl('clear')">Clear</button>
           <button class="btn sm" onclick="copySerial()">Copy</button>
@@ -262,7 +248,7 @@ details.acc[open] summary{border-bottom:1px solid rgba(255,255,255,.07)}
         </div>
       </div>
 
-      <div class="term" id="uartLogBox">Headless Direct USB-UART ready. Plug CP2102 / CH340 / FTDI / ESP32-CDC into OTG port...</div>
+      <div class="term" id="uartLogBox">Direct USB-UART mode: Unplug Mimo 720-S and plug CP2102 / CH340 / FTDI / ESP32-CDC directly into the ESP32-S3 OTG port...</div>
 
       <div class="qkeys">
         <button class="btn sm" onclick="sendRawHex('03')">^C</button>
@@ -274,29 +260,27 @@ details.acc[open] summary{border-bottom:1px solid rgba(255,255,255,.07)}
         <button class="btn sm" onclick="sendRawHex('1B5B41')">&#8593;</button>
         <button class="btn sm" onclick="sendRawHex('1B5B42')">&#8595;</button>
         <button class="btn sm" onclick="sendRawHex('0D')">Enter</button>
-        <select id="cmdHistSel" onchange="if(this.value){document.getElementById('uartTxIn').value=this.value;this.value='';}" style="width:auto;max-width:200px;padding:5px 10px;border-radius:999px;font-size:11.5px">
-          <option value="">History (20)...</option>
+        <select id="cmdHistSel" onchange="if(this.value){setCmdVal(this.value);this.value='';}" style="width:auto;max-width:170px;height:28px;padding:0 8px;border-radius:999px;font-size:11.5px">
+          <option value="">History (20)</option>
         </select>
+        <button class="btn sm" id="btnMulti" onclick="toggleMulti()">Multi</button>
       </div>
 
-      <div style="display:grid;gap:8px">
-        <textarea id="uartTxIn" rows="2" placeholder="Command(s) — Enter to send, Shift+Enter for newline..." onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();sendUartTx();}"></textarea>
+      <div class="cmd-bar" id="singleBar">
+        <input id="uartTxIn" placeholder="Send UART command (Enter)..." onkeydown="if(event.key==='Enter')sendUartTx()">
+        <button class="btn primary" onclick="sendUartTx()">Send</button>
+      </div>
+      <div id="multiBar" style="display:none;gap:7px">
+        <textarea id="uartTxMulti" rows="3" placeholder="Multi-line batch commands..."></textarea>
         <div class="row">
-          <div style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--mut)">
-            <span>Delay (ms)</span>
-            <input id="txDelay" type="number" min="0" max="5000" value="80" style="width:76px;padding:5px 9px;border-radius:999px">
-          </div>
-          <button class="btn primary" onclick="sendUartTx()">Send</button>
+          <span style="font-size:11.5px;color:var(--mut)">Delay (ms) <input id="txDelay" type="number" min="0" max="5000" value="80" style="width:68px;height:28px;display:inline-block;margin-left:4px"></span>
+          <button class="btn primary sm" onclick="sendUartTx()">Send Batch</button>
         </div>
       </div>
     </div>
 
-    <details class="acc">
-      <summary>
-        <span>Mimo Remote Terminal Status</span>
-        <span class="s-sub" id="rtSummary">Idle</span>
-        <span class="chev">&#9656;</span>
-      </summary>
+    <details class="acc" id="rtAcc" style="display:none">
+      <summary><span>Mimo Remote Terminal (Display Plugged)</span><span class="s-sub" id="rtSummary">Idle</span><span class="chev">&#9656;</span></summary>
       <div class="acc-body">
         <div class="list-row"><span>Mode</span><b id="rtMode">--</b></div>
         <div class="list-row"><span>Target</span><span id="rtTarget" style="font-family:var(--mono)">--</span></div>
@@ -305,46 +289,28 @@ details.acc[open] summary{border-bottom:1px solid rgba(255,255,255,.07)}
     </details>
   </section>
 
-  <!-- TAB 3: SETTINGS (CLEAN COLLAPSIBLE ACCORDIONS) -->
+  <!-- TAB 3: SETTINGS (COLLAPSIBLE ACCORDIONS) -->
   <section class="pane" id="pane-set">
-    <!-- Always-visible Health Strip -->
     <div class="glass card">
       <div class="card-hd">
         <h2>Box Health &amp; Memory Guard</h2>
         <button class="btn sm" onclick="clearCache()">Clear Cache</button>
       </div>
-      <div class="kpi-grid">
-        <div class="kpi"><div class="k">Internal DRAM</div><div class="v" id="hInt">-- KB</div></div>
+      <div class="kpi-grid" style="grid-template-columns:repeat(4,1fr)">
+        <div class="kpi"><div class="k">DRAM Free</div><div class="v" id="hInt">-- KB</div></div>
         <div class="kpi"><div class="k">Min Heap</div><div class="v" id="hMin">-- KB</div></div>
-        <div class="kpi"><div class="k">PSRAM Free</div><div class="v" id="hPs">-- KB</div></div>
-        <div class="kpi"><div class="k">Uptime / Reset</div><div class="v" id="hUp" style="font-size:15px">--</div></div>
+        <div class="kpi"><div class="k">PSRAM</div><div class="v" id="hPs">-- KB</div></div>
+        <div class="kpi"><div class="k">Uptime</div><div class="v" id="hUp" style="font-size:14px">--</div></div>
       </div>
-      <div id="cacheMsg" style="font-size:11.5px;color:var(--mut);margin-top:10px">Auto-Clean Watchdog (&lt;14 KB &amp; 15m) · BOOT: Click=Tab · 5s=Web · 10s=AP</div>
+      <div id="cacheMsg" style="font-size:11px;color:var(--mut);margin-top:8px">Auto-Clean Watchdog (&lt;14 KB &amp; 15m) · BOOT: Click=Tab · 5s=Web · 10s=AP</div>
     </div>
 
-    <!-- Accordion 1: Server & Terminal -->
     <details class="acc">
-      <summary>
-        <span>Server &amp; Remote Terminal</span>
-        <span class="s-sub" id="accSrvSub">LAN / Cloud</span>
-        <span class="chev">&#9656;</span>
-      </summary>
+      <summary><span>Server &amp; Remote Terminal</span><span class="s-sub" id="accSrvSub">--</span><span class="chev">&#9656;</span></summary>
       <div class="acc-body">
         <div class="fgrid">
-          <div class="field">
-            <label>Zorin Mode</label>
-            <select id="cfgMode">
-              <option value="lan">Local LAN Direct</option>
-              <option value="cloud">Cloudflare Relay (HTTPS)</option>
-            </select>
-          </div>
-          <div class="field">
-            <label>Mimo Term Mode</label>
-            <select id="cfgTermMode">
-              <option value="0">Flasher Box (TCP :2323)</option>
-              <option value="1">Zorin Shell (PTY / SSH)</option>
-            </select>
-          </div>
+          <div class="field"><label>Zorin Mode</label><select id="cfgMode"><option value="lan">Local LAN Direct</option><option value="cloud">Cloudflare Relay (HTTPS)</option></select></div>
+          <div class="field"><label>Mimo Term Mode</label><select id="cfgTermMode"><option value="0">Flasher Box (TCP :2323)</option><option value="1">Zorin Shell (PTY / SSH)</option></select></div>
           <div class="field"><label>Flasher Box IP (:2323)</label><input id="cfgFlasherIp" placeholder="e.g. 192.168.8.155"></div>
           <div class="field"><label>Local LAN Zorin IP</label><input id="cfgLan" placeholder="192.168.1.100"></div>
           <div class="field"><label>Cloud Relay URL</label><input id="cfgUrl" placeholder="https://deck.example.com"></div>
@@ -352,126 +318,77 @@ details.acc[open] summary{border-bottom:1px solid rgba(255,255,255,.07)}
           <div class="field"><label>API Token (blank = keep)</label><input id="cfgTok" type="password" placeholder="Bearer token"></div>
           <div class="field"><label>Poll Interval (ms)</label><input id="cfgPoll" type="number" min="800" max="30000" value="2000"></div>
         </div>
-        <div class="row"><span id="cfgMsg1" style="font-size:12px;color:var(--mut)"></span><button class="btn primary" onclick="saveConfig('cfgMsg1')">Save</button></div>
+        <div class="row"><span id="cfgMsg1" style="font-size:11.5px;color:var(--mut)"></span><button class="btn primary sm" onclick="saveConfig('cfgMsg1')">Save</button></div>
       </div>
     </details>
 
-    <!-- Accordion 2: Display, Font & Hardware -->
     <details class="acc">
-      <summary>
-        <span>Display, Font &amp; Hardware</span>
-        <span class="s-sub" id="accDispSub">100% · Tahoma Crisp</span>
-        <span class="chev">&#9656;</span>
-      </summary>
+      <summary><span>Display, Font &amp; Hardware</span><span class="s-sub" id="accDispSub">--</span><span class="chev">&#9656;</span></summary>
       <div class="acc-body">
         <div class="fgrid">
-          <div class="field">
-            <label>Brightness: <span id="bVal">100%</span></label>
-            <input id="cfgBright" type="range" min="10" max="100" step="10" value="100" oninput="document.getElementById('bVal').textContent=this.value+'%'">
-          </div>
-          <div class="field">
-            <label>Display Font (1-bit Pixel)</label>
-            <select id="cfgFont">
-              <option value="0">Tahoma Crisp</option>
-              <option value="1">Monaco Pixel</option>
-              <option value="2">Geneva Pixel</option>
-              <option value="3">Classic Pixel 8x8</option>
-            </select>
-          </div>
-          <div class="field">
-            <label>Auto-Sleep</label>
-            <select id="cfgSleep">
-              <option value="5">5 Minutes</option>
-              <option value="10">10 Minutes</option>
-              <option value="30">30 Minutes</option>
-              <option value="0">Never</option>
-            </select>
-          </div>
-          <div class="field">
-            <label>BLE Keyboard</label>
-            <select id="cfgBle">
-              <option value="0">OFF</option>
-              <option value="1">ON</option>
-            </select>
-          </div>
+          <div class="field"><label>Brightness: <span id="bVal">100%</span></label><input id="cfgBright" type="range" min="10" max="100" step="10" value="100" oninput="document.getElementById('bVal').textContent=this.value+'%'"></div>
+          <div class="field"><label>Display Font</label><select id="cfgFont"><option value="0">Tahoma Crisp</option><option value="1">Monaco Pixel</option><option value="2">Geneva Pixel</option><option value="3">Classic 8x8</option></select></div>
+          <div class="field"><label>Auto-Sleep</label><select id="cfgSleep"><option value="5">5 Min</option><option value="10">10 Min</option><option value="30">30 Min</option><option value="0">Never</option></select></div>
+          <div class="field"><label>BLE Keyboard</label><select id="cfgBle"><option value="0">OFF</option><option value="1">ON</option></select></div>
           <div class="field"><label>3S Divider Scale (GPIO2)</label><input id="cfgBattSc" type="number" step="0.001" min="1" max="25" value="11.2820"></div>
         </div>
-        <div class="row"><span id="cfgMsg2" style="font-size:12px;color:var(--mut)"></span><button class="btn primary" onclick="saveConfig('cfgMsg2')">Save</button></div>
+        <div class="row"><span id="cfgMsg2" style="font-size:11.5px;color:var(--mut)"></span><button class="btn primary sm" onclick="saveConfig('cfgMsg2')">Save</button></div>
       </div>
     </details>
 
-    <!-- Accordion 3: Wi-Fi Network -->
     <details class="acc">
-      <summary>
-        <span>Wi-Fi Network &amp; Roaming</span>
-        <span class="s-sub" id="accWifiSub">--</span>
-        <span class="chev">&#9656;</span>
-      </summary>
+      <summary><span>Wi-Fi Network &amp; Roaming</span><span class="s-sub" id="accWifiSub">--</span><span class="chev">&#9656;</span></summary>
       <div class="acc-body">
-        <div class="row">
-          <span style="font-size:12px;color:var(--mut)">Scan nearby networks or connect manually</span>
-          <button class="btn sm" onclick="scanWifi()">Scan Wi-Fi</button>
-        </div>
-        <div id="wList" style="display:flex;flex-wrap:wrap;gap:6px"></div>
+        <div class="row"><span style="font-size:11.5px;color:var(--mut)">Scan nearby networks</span><button class="btn sm" onclick="scanWifi()">Scan</button></div>
+        <div id="wList" style="display:flex;flex-wrap:wrap;gap:5px"></div>
         <div class="fgrid">
           <div class="field"><label>SSID</label><input id="wSsid" placeholder="Network name"></div>
-          <div class="field"><label>Password (blank for saved/open)</label><input id="wPass" type="password" placeholder="Wi-Fi Password"></div>
+          <div class="field"><label>Password</label><input id="wPass" type="password" placeholder="Blank for saved/open"></div>
         </div>
         <div class="row">
-          <span id="wMsg" style="font-size:12px;color:var(--mut)"></span>
-          <div style="display:flex;gap:8px">
-            <button class="btn danger sm" onclick="clearWifi()">Forget All</button>
-            <button class="btn primary sm" onclick="connectWifi()">Connect</button>
-          </div>
+          <span id="wMsg" style="font-size:11.5px;color:var(--mut)"></span>
+          <div style="display:flex;gap:6px"><button class="btn danger sm" onclick="clearWifi()">Forget All</button><button class="btn primary sm" onclick="connectWifi()">Connect</button></div>
         </div>
-        <div style="border-top:1px solid rgba(255,255,255,.07);padding-top:10px">
-          <div style="font-size:11.5px;color:var(--mut);margin-bottom:6px">Saved Profiles (Auto-Roaming up to 8)</div>
-          <div id="wSaved"></div>
-        </div>
+        <div style="border-top:1px solid rgba(255,255,255,.07);padding-top:8px"><div id="wSaved"></div></div>
       </div>
     </details>
 
-    <!-- Accordion 4: Security & Password -->
     <details class="acc">
-      <summary>
-        <span>Security &amp; Dashboard Password</span>
-        <span class="s-sub">Protected</span>
-        <span class="chev">&#9656;</span>
-      </summary>
+      <summary><span>Security &amp; Password</span><span class="s-sub">Protected</span><span class="chev">&#9656;</span></summary>
       <div class="acc-body">
-        <div class="fgrid">
-          <div class="field"><label>New Dashboard Password</label><input id="cfgWebPass" type="password" placeholder="Leave blank to keep current"></div>
-        </div>
-        <div class="row"><span id="cfgMsg3" style="font-size:12px;color:var(--mut)"></span><button class="btn primary" onclick="saveConfig('cfgMsg3')">Update Password</button></div>
+        <div class="fgrid"><div class="field"><label>New Dashboard Password</label><input id="cfgWebPass" type="password" placeholder="Leave blank to keep"></div></div>
+        <div class="row"><span id="cfgMsg3" style="font-size:11.5px;color:var(--mut)"></span><button class="btn primary sm" onclick="saveConfig('cfgMsg3')">Update</button></div>
       </div>
     </details>
 
-    <!-- Accordion 5: Firmware OTA -->
     <details class="acc">
-      <summary>
-        <span>Firmware OTA Update</span>
-        <span class="s-sub" id="otaVer">v3.7.3</span>
-        <span class="chev">&#9656;</span>
-      </summary>
+      <summary><span>Firmware OTA Update</span><span class="s-sub" id="otaVer">v3.8.0</span><span class="chev">&#9656;</span></summary>
       <div class="acc-body">
-        <div class="row">
-          <input id="otaFile" type="file" accept=".bin" style="flex:1">
-          <button class="btn primary" onclick="uploadOta()">Upload OTA</button>
-        </div>
-        <div id="otaMsg" style="font-size:12px;color:var(--mut)"></div>
+        <div class="row"><input id="otaFile" type="file" accept=".bin" style="flex:1"><button class="btn primary sm" onclick="uploadOta()">Upload OTA</button></div>
+        <div id="otaMsg" style="font-size:11.5px;color:var(--mut)"></div>
       </div>
     </details>
   </section>
 </main>
 
 <script>
-let cfgLoaded=false, lastSerLines=[], authed=false;
+let cfgLoaded=false, lastSerLines=[], authed=false, multiMode=false;
 const HIST_KEY='zdeck_cmd_hist_v1';
+function toggleMulti(){
+  multiMode=!multiMode;
+  document.getElementById('singleBar').style.display=multiMode?'none':'flex';
+  document.getElementById('multiBar').style.display=multiMode?'grid':'none';
+  document.getElementById('btnMulti').className='btn sm'+(multiMode?' on':'');
+}
+function setCmdVal(v){
+  if(multiMode)document.getElementById('uartTxMulti').value=v;
+  else document.getElementById('uartTxIn').value=v;
+}
 function loadHist(){
   try{
     const arr=JSON.parse(localStorage.getItem(HIST_KEY)||'[]');
     const sel=document.getElementById('cmdHistSel');
-    sel.innerHTML='<option value="">History ('+arr.length+'/20)...</option>'+arr.map(c=>`<option value="${c.replace(/"/g,'&quot;')}">${c}</option>`).join('');
+    sel.innerHTML='<option value="">History ('+arr.length+'/20)</option>'+arr.map(c=>`<option value="${c.replace(/"/g,'&quot;')}">${c}</option>`).join('');
   }catch(e){}
 }
 function pushHist(cmd){
@@ -487,6 +404,7 @@ function setTab(t){
   document.getElementById('tabDash').classList.toggle('on',t==='dash');
   document.getElementById('tabSer').classList.toggle('on',t==='ser');
   document.getElementById('tabSet').classList.toggle('on',t==='set');
+  window.scrollTo({top:0,behavior:'instant'});
 }
 function showLogin(show){
   document.getElementById('loginOverlay').classList.toggle('show',show);
@@ -530,7 +448,8 @@ async function uartCtrl(op){await fetch('/api/uart/ctrl',{method:'POST',headers:
 async function setUartBaud(b){await fetch('/api/serial/baud',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({baud:Number(b)})});refresh();}
 async function sendRawHex(hex){await fetch('/api/serial/send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({raw_hex:hex})});setTimeout(refresh,150);}
 async function sendUartTx(){
-  const inp=document.getElementById('uartTxIn');const raw=inp.value;if(!raw)return;inp.value='';
+  const inp=multiMode?document.getElementById('uartTxMulti'):document.getElementById('uartTxIn');
+  const raw=inp.value;if(!raw)return;inp.value='';
   const lines=raw.split('\n');const delay=Math.max(0,Number(document.getElementById('txDelay').value)||0);
   for(let i=0;i<lines.length;i++){
     const l=lines[i];if(l.trim())pushHist(l.trim());
@@ -560,13 +479,11 @@ async function saveConfig(msgId){
     sleep_min:Number(document.getElementById('cfgSleep').value)||0,
     ble_enabled:document.getElementById('cfgBle').value==='1'
   };
-  const el=document.getElementById(msgId||'cfgMsg1');
-  el.textContent='Saving...';
+  const el=document.getElementById(msgId||'cfgMsg1');el.textContent='Saving...';
   const r=await fetch('/api/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
   const j=await r.json();
   el.textContent=j.ok?'Saved!':'Failed';
-  document.getElementById('cfgTok').value='';
-  document.getElementById('cfgWebPass').value='';
+  document.getElementById('cfgTok').value='';document.getElementById('cfgWebPass').value='';
   refresh();
 }
 async function loadSavedWifi(){
@@ -574,10 +491,10 @@ async function loadSavedWifi(){
     const r=await fetch('/api/wifi/saved');if(r.status===401)return;
     const j=await r.json();const list=j.saved||[];
     const box=document.getElementById('wSaved');
-    if(!list.length){box.innerHTML='<span style="font-size:12px;color:var(--mut)">No saved networks.</span>';return;}
+    if(!list.length){box.innerHTML='<span style="font-size:11.5px;color:var(--mut)">No saved networks.</span>';return;}
     box.innerHTML=list.map(n=>{
       const esc=n.ssid.replace(/\\/g,'\\\\').replace(/'/g,"\\'");
-      return `<div class="list-row"><span><span class="dot ${n.active?'live':''}" style="display:inline-block;margin-right:8px"></span>${n.ssid}</span><span style="display:flex;gap:6px"><button type="button" class="btn sm" onclick="quickConnect('${esc}')">Connect</button><button type="button" class="btn danger sm" onclick="forgetOne('${esc}')">&#10005;</button></span></div>`;
+      return `<div class="list-row"><span><span class="dot ${n.active?'live':''}" style="display:inline-block;margin-right:7px"></span>${n.ssid}</span><span style="display:flex;gap:5px"><button type="button" class="btn sm" onclick="quickConnect('${esc}')">Connect</button><button type="button" class="btn danger sm" onclick="forgetOne('${esc}')">&#10005;</button></span></div>`;
     }).join('');
   }catch(e){}
 }
@@ -620,7 +537,7 @@ async function refresh(){
     document.getElementById('pHost').textContent=d.system.hostname||'Mission Deck';
     document.getElementById('pMode').textContent=d.connected?(d.config.cloud_mode?'Cloud Live':'LAN Live'):'Offline';
     if(d.fw_version){document.getElementById('pVer').textContent=d.fw_version;document.getElementById('otaVer').textContent=d.fw_version;}
-    document.getElementById('pMimo').textContent=d.mimo.display_connected?(d.mimo.touch_connected?'Display + Touch':'Display Only'):'Headless';
+    document.getElementById('pMimo').textContent=d.mimo.display_connected?(d.mimo.touch_connected?'Display+Touch':'Display'):'Headless';
     if(d.battery){
       if(d.battery.esp_temp_valid)document.getElementById('pEspT').textContent='ESP '+Number(d.battery.esp_temp_c).toFixed(1)+'C';
       document.getElementById('pBatt').textContent=d.battery.present?(d.battery.percent+'%'):'--';
@@ -665,7 +582,7 @@ async function refresh(){
 
     document.getElementById('svcCnt').textContent=d.services.length;
     document.getElementById('svcList').innerHTML=d.services.length?d.services.map(s=>
-      `<div class="list-row"><span><span class="dot ${s.active?'live':'err'}" style="display:inline-block;margin-right:8px"></span>${s.name}</span><span style="color:var(--mut)">${s.status}</span></div>`
+      `<div class="list-row"><span><span class="dot ${s.active?'live':'err'}" style="display:inline-block;margin-right:7px"></span>${s.name}</span><span style="color:var(--mut)">${s.status}</span></div>`
     ).join(''):'No services.';
 
     document.getElementById('schedList').innerHTML=d.schedule.length?d.schedule.map(s=>
@@ -676,35 +593,38 @@ async function refresh(){
     const waiting=d.agents.find(a=>a.state==='WAITING_APPROVAL');
     document.getElementById('alertHost').innerHTML=waiting?`
       <div class="glass card" style="border-color:rgba(255,159,10,.65);background:rgba(255,159,10,.10)">
-        <div class="row" style="margin-bottom:8px"><strong style="color:var(--orange)">APPROVAL REQUIRED · ${waiting.source}</strong><span class="badge warn">${waiting.model||''}</span></div>
-        <div style="font-size:13.5px;margin-bottom:6px"><b>${waiting.prompt_title||waiting.title}</b></div>
-        <div style="font-family:var(--mono);font-size:12px;color:#ffe58f;margin-bottom:12px">${waiting.prompt_detail||waiting.focus||''}</div>
-        <div class="row"><div style="display:flex;gap:8px"><button class="btn on" onclick="sendAct('${waiting.id}','${waiting.source}','${waiting.approval_id}','approve')">Approve</button><button class="btn danger" onclick="sendAct('${waiting.id}','${waiting.source}','${waiting.approval_id}','reject')">Reject</button><button class="btn warn" onclick="sendAct('${waiting.id}','${waiting.source}','${waiting.approval_id}','stop')">Stop</button></div></div>
+        <div class="row" style="margin-bottom:6px"><strong style="color:var(--orange);font-size:13px">APPROVAL REQUIRED · ${waiting.source}</strong><span class="badge warn">${waiting.model||''}</span></div>
+        <div style="font-size:13px;margin-bottom:5px"><b>${waiting.prompt_title||waiting.title}</b></div>
+        <div style="font-family:var(--mono);font-size:11.5px;color:#ffe58f;margin-bottom:10px">${waiting.prompt_detail||waiting.focus||''}</div>
+        <div style="display:flex;gap:7px"><button class="btn on sm" onclick="sendAct('${waiting.id}','${waiting.source}','${waiting.approval_id}','approve')">Approve</button><button class="btn danger sm" onclick="sendAct('${waiting.id}','${waiting.source}','${waiting.approval_id}','reject')">Reject</button><button class="btn warn sm" onclick="sendAct('${waiting.id}','${waiting.source}','${waiting.approval_id}','stop')">Stop</button></div>
       </div>`:'';
 
     document.getElementById('agentList').innerHTML=d.agents.length?d.agents.map(a=>`
       <div class="agent ${a.state==='WAITING_APPROVAL'?'wait':''}">
         <div class="row"><div><b>${a.source}</b> · ${a.title}</div><span class="badge ${a.state==='RUNNING'||a.state==='DONE'?'on':(a.state==='WAITING_APPROVAL'?'warn':'')}">${a.state}</span></div>
-        <div style="font-size:12px;color:var(--mut);margin-top:4px">${a.focus||'-'}</div>
+        <div style="font-size:11.5px;color:var(--mut);margin-top:3px">${a.focus||'-'}</div>
       </div>`).join(''):'No active agents.';
 
     const logs=d.logs||[];
-    document.getElementById('logCnt').textContent=logs.length+' entries';
+    document.getElementById('logCnt').textContent=logs.length;
     document.getElementById('logBox').textContent=logs.join('\n');
 
+    // Only show Mimo Remote Terminal card when Mimo display is actually plugged in
+    const rtAcc=document.getElementById('rtAcc');
+    rtAcc.style.display=d.mimo.display_connected?'block':'none';
     if(d.remote_term){
       const rt=d.remote_term;
       document.getElementById('rtSummary').textContent=rt.connected?('Connected ('+rt.target+')'):(rt.state_msg||'Idle');
-      document.getElementById('rtMode').textContent=rt.mode===1?'Zorin Shell (WS/WSS)':'Flasher Box TCP :2323';
+      document.getElementById('rtMode').textContent=rt.mode===1?'Zorin Shell (PTY/SSH)':'Flasher Box TCP :2323';
       document.getElementById('rtTarget').textContent=rt.target||'--';
       document.getElementById('rtState').textContent=rt.state_msg||'Idle';
     }
     if(d.uart){
       const u=d.uart;
       const ub=document.getElementById('uUartBadge');
-      ub.textContent=u.connected?(u.chip+' OK'):'IDLE';
+      ub.textContent=u.connected?('USB OTG: '+u.chip):'USB OTG IDLE';
       ub.className='badge '+(u.connected?'on':'');
-      document.getElementById('uChipInfo').textContent=(u.connected?(u.chip+' ('+u.vidpid+')'):'No USB-UART')+' · TCP :2323';
+      document.getElementById('uChipInfo').textContent=u.connected?('Direct USB-UART ('+u.vidpid+') · TCP :2323'):'Direct USB-UART (Unplug Mimo & plug UART into OTG)';
       document.getElementById('uBytes').textContent=(u.rx_bytes||0)+' / '+(u.tx_bytes||0)+' B';
       const pb=document.getElementById('btnUartPause');
       pb.textContent=u.paused?'Paused':'Pause';

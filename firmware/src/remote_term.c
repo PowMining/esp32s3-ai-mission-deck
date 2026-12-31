@@ -38,11 +38,15 @@ static uint8_t s_tx_buf[TX_QUEUE_CAP];
 static int s_tx_head = 0;
 static int s_tx_tail = 0;
 
-// Static I/O scratch buffers (off stack so TLS 1.3 handshake never overflows stack!)
-static char s_ws_req[512];
-static char s_ws_resp[2048];
-static uint8_t s_io_rx[256];
-static uint8_t s_io_tx[128];
+// PSRAM I/O scratch buffers (0 bytes of internal DRAM & 0 bytes of stack!)
+#define WS_REQ_CAP  512
+#define WS_RESP_CAP 2048
+#define IO_RX_CAP   256
+#define IO_TX_CAP   128
+static char *s_ws_req = NULL;
+static char *s_ws_resp = NULL;
+static uint8_t *s_io_rx = NULL;
+static uint8_t *s_io_tx = NULL;
 
 static volatile bool s_active = false;
 static volatile bool s_reconnect_req = false;
@@ -338,14 +342,14 @@ static void run_flasher_session(const deck_config_t *cfg)
             apply_flasher_baud_http(host, b);
         }
 
-        int tn = tx_pop(s_io_tx, sizeof(s_io_tx));
+        int tn = tx_pop(s_io_tx, IO_TX_CAP);
         if (tn > 0) {
             int wn = send(fd, s_io_tx, (size_t)tn, 0);
             if (wn < 0) break;
             s_tx_bytes += (uint32_t)wn;
         }
 
-        int rn = recv(fd, s_io_rx, sizeof(s_io_rx), 0);
+        int rn = recv(fd, s_io_rx, IO_RX_CAP, 0);
         if (rn > 0) {
             ingest_bytes(s_io_rx, rn);
         } else if (rn == 0) {
@@ -476,51 +480,81 @@ static int ws_send_frame(ws_link_t *w, uint8_t opcode, const uint8_t *payload, s
 
 static void run_zorin_pty_session(const deck_config_t *cfg)
 {
-    const char *src_url = (cfg->cloud_mode && cfg->relay_url[0]) ? cfg->relay_url : cfg->lan_url;
-    if (!src_url || !src_url[0]) {
-        snprintf(s_target, sizeof(s_target), "No Zorin URL");
-        set_state_msg("Configure Zorin URL in Web");
-        vTaskDelay(pdMS_TO_TICKS(600));
+    if (!s_ws_req || !s_ws_resp || !s_io_rx || !s_io_tx) {
+        set_state_msg("Buffer alloc error");
+        vTaskDelay(pdMS_TO_TICKS(1000));
         return;
     }
 
-    char host[96];
+    char host[96] = {0};
     uint16_t port = 8787;
     bool is_tls = false;
-    if (!parse_host_port(src_url, 8787, host, sizeof(host), &port, &is_tls)) {
-        set_state_msg("Invalid Zorin URL");
-        vTaskDelay(pdMS_TO_TICKS(800));
-        return;
+    ws_link_t link = { .is_tls = false, .fd = -1, .tls = NULL };
+
+    // Smart LAN-First: if lan_url is configured, try fast plain TCP (600ms) first!
+    // Uses 0 TLS RAM & ~5ms latency on home LAN; seamlessly falls back to Cloud WSS when remote.
+    bool connected_sock = false;
+    if (cfg->lan_url[0]) {
+        char lhost[96];
+        uint16_t lport = 8787;
+        bool ltls = false;
+        if (parse_host_port(cfg->lan_url, 8787, lhost, sizeof(lhost), &lport, &ltls) && !ltls) {
+            snprintf(s_target, sizeof(s_target), "%.55s:%u", lhost, (unsigned)lport);
+            set_state_msg("Trying Zorin LAN...");
+            int lfd = tcp_connect_timeout(lhost, lport, 600);
+            if (lfd >= 0) {
+                snprintf(host, sizeof(host), "%s", lhost);
+                port = lport;
+                is_tls = false;
+                link.is_tls = false;
+                link.fd = lfd;
+                connected_sock = true;
+            }
+        }
     }
 
-    snprintf(s_target, sizeof(s_target), "%.55s:%u", host, (unsigned)port);
-    set_state_msg(is_tls ? "Connecting Cloud PTY..." : "Connecting Zorin PTY...");
+    if (!connected_sock && cfg->cloud_mode && cfg->relay_url[0]) {
+        if (!parse_host_port(cfg->relay_url, 443, host, sizeof(host), &port, &is_tls)) {
+            set_state_msg("Invalid Cloud URL");
+            vTaskDelay(pdMS_TO_TICKS(800));
+            return;
+        }
+        snprintf(s_target, sizeof(s_target), "%.55s:%u", host, (unsigned)port);
+        set_state_msg("Connecting Cloud PTY...");
+        link.is_tls = is_tls;
+        if (is_tls) {
+            esp_tls_cfg_t tcfg = {
+                .crt_bundle_attach = esp_crt_bundle_attach,
+                .timeout_ms = 5000,
+            };
+            link.tls = esp_tls_init();
+            if (!link.tls || esp_tls_conn_new_sync(host, (int)strlen(host), port, &tcfg, link.tls) <= 0) {
+                if (link.tls) esp_tls_conn_destroy(link.tls);
+                set_state_msg("Zorin TLS failed (retrying)");
+                for (int i = 0; i < 30 && s_active && !s_reconnect_req; i++) vTaskDelay(pdMS_TO_TICKS(100));
+                return;
+            }
+            int sockfd = -1;
+            if (esp_tls_get_conn_sockfd(link.tls, &sockfd) == ESP_OK && sockfd >= 0) {
+                struct timeval rtv = { .tv_sec = 0, .tv_usec = 60000 };
+                setsockopt(sockfd, SOL_SOCKET, SO_RCVTIMEO, &rtv, sizeof(rtv));
+            }
+            connected_sock = true;
+        } else {
+            link.fd = tcp_connect_timeout(host, port, 3000);
+            if (link.fd >= 0) connected_sock = true;
+        }
+    }
 
-    ws_link_t link = { .is_tls = is_tls, .fd = -1, .tls = NULL };
-    if (is_tls) {
-        esp_tls_cfg_t tcfg = {
-            .crt_bundle_attach = esp_crt_bundle_attach,
-            .timeout_ms = 5000,
-        };
-        link.tls = esp_tls_init();
-        if (!link.tls || esp_tls_conn_new_sync(host, (int)strlen(host), port, &tcfg, link.tls) <= 0) {
-            if (link.tls) esp_tls_conn_destroy(link.tls);
-            set_state_msg("Zorin TLS failed (retrying)");
-            for (int i = 0; i < 30 && s_active && !s_reconnect_req; i++) vTaskDelay(pdMS_TO_TICKS(100));
-            return;
-        }
-        int sockfd = -1;
-        if (esp_tls_get_conn_sockfd(link.tls, &sockfd) == ESP_OK && sockfd >= 0) {
-            struct timeval rtv = { .tv_sec = 0, .tv_usec = 60000 };
-            setsockopt(sockfd, SOL_SOCKET, SO_RCVTIMEO, &rtv, sizeof(rtv));
-        }
-    } else {
-        link.fd = tcp_connect_timeout(host, port, 3000);
-        if (link.fd < 0) {
+    if (!connected_sock) {
+        if (!cfg->lan_url[0] && !cfg->relay_url[0]) {
+            snprintf(s_target, sizeof(s_target), "No Zorin URL");
+            set_state_msg("Configure Zorin URL in Web");
+        } else {
             set_state_msg("Zorin offline (retrying)");
-            for (int i = 0; i < 30 && s_active && !s_reconnect_req; i++) vTaskDelay(pdMS_TO_TICKS(100));
-            return;
         }
+        for (int i = 0; i < 30 && s_active && !s_reconnect_req; i++) vTaskDelay(pdMS_TO_TICKS(100));
+        return;
     }
 
     // Send RFC 6455 HTTP Upgrade request (omit :443 for standard HTTPS/Cloudflare Host header)
@@ -530,7 +564,7 @@ static void run_zorin_pty_session(const deck_config_t *cfg)
     } else {
         snprintf(host_hdr, sizeof(host_hdr), "%s:%u", host, (unsigned)port);
     }
-    int rlen = snprintf(s_ws_req, sizeof(s_ws_req),
+    int rlen = snprintf(s_ws_req, WS_REQ_CAP,
                         "GET /ws/terminal HTTP/1.1\r\n"
                         "Host: %s\r\n"
                         "Upgrade: websocket\r\n"
@@ -558,7 +592,7 @@ static void run_zorin_pty_session(const deck_config_t *cfg)
             if (n < 0) break;
             if (n > 0) {
                 idle = 0;
-                if (rpos < sizeof(s_ws_resp) - 1) {
+                if (rpos < WS_RESP_CAP - 1) {
                     s_ws_resp[rpos++] = (char)ch;
                     s_ws_resp[rpos] = '\0';
                 }
@@ -593,7 +627,7 @@ static void run_zorin_pty_session(const deck_config_t *cfg)
     ESP_LOGI(TAG, "%s", msg);
 
     while (s_active && !s_reconnect_req) {
-        int tn = tx_pop(s_io_tx, sizeof(s_io_tx));
+        int tn = tx_pop(s_io_tx, IO_TX_CAP);
         if (tn > 0) {
             if (ws_send_frame(&link, 0x01, s_io_tx, (size_t)tn) < 0) break;
             s_tx_bytes += (uint32_t)tn;
@@ -631,7 +665,7 @@ static void run_zorin_pty_session(const deck_config_t *cfg)
         uint64_t off = 0;
         bool io_err = false;
         while (rem > 0) {
-            size_t chunk = rem > sizeof(s_io_rx) ? sizeof(s_io_rx) : (size_t)rem;
+            size_t chunk = rem > IO_RX_CAP ? IO_RX_CAP : (size_t)rem;
             if (!ws_read_exact(&link, s_io_rx, chunk, 60)) {
                 io_err = true;
                 break;
@@ -700,6 +734,10 @@ esp_err_t remote_term_start(void)
     if (!s_lines) {
         s_lines = calloc(REMOTE_TERM_MAX_LINES, REMOTE_TERM_LINE_LEN);
     }
+    s_ws_req  = heap_caps_calloc(1, WS_REQ_CAP, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    s_ws_resp = heap_caps_calloc(1, WS_RESP_CAP, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    s_io_rx   = heap_caps_calloc(1, IO_RX_CAP, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    s_io_tx   = heap_caps_calloc(1, IO_TX_CAP, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     // 9216B stack so mbedTLS TLS 1.3 handshake + CRT bundle verify has generous headroom!
     xTaskCreatePinnedToCore(remote_term_task, "rem_term", 9216, NULL, 3, NULL, 0);
     return ESP_OK;
