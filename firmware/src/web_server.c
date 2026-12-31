@@ -392,15 +392,7 @@ static esp_err_t h_state(httpd_req_t *req)
     cJSON_AddNumberToObject(ju, "tx_bytes", us.tx_bytes);
     cJSON_AddBoolToObject(ju, "paused", usb_uart_is_paused());
     cJSON_AddBoolToObject(ju, "tcp_client", us.tcp_client_connected);
-    cJSON *ulines = cJSON_AddArrayToObject(ju, "lines");
-    char (*uvis)[UART_LOG_LINE_LEN] = heap_caps_malloc(80 * UART_LOG_LINE_LEN, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (uvis) {
-        int n = usb_uart_copy_recent_lines(uvis, 80);
-        for (int i = 0; i < n; i++) {
-            cJSON_AddItemToArray(ulines, cJSON_CreateString(uvis[i]));
-        }
-        free(uvis);
-    }
+    cJSON_AddNumberToObject(ju, "seq", usb_uart_get_log_version());
 
     char cfg_buf[1024];
     if (deck_config_to_json(cfg_buf, sizeof(cfg_buf), true) > 0) {
@@ -767,39 +759,148 @@ static int hex_nibble(char c)
     return -1;
 }
 
-static esp_err_t h_uart_tx(httpd_req_t *req)
+static esp_err_t h_serial_get(httpd_req_t *req)
 {
     if (!require_auth(req)) return ESP_OK;
-    char *body = read_body(req, 1024);
+    const size_t cap = UART_MON_RING_SIZE;
+    char *logbuf = heap_caps_malloc(cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!logbuf) logbuf = malloc(cap);
+    if (!logbuf) return httpd_resp_send_500(req);
+
+    uint32_t seq = 0;
+    usb_uart_get_monitor_log(logbuf, cap, &seq);
+    usb_uart_status_t us = {0};
+    usb_uart_get_status(&us);
+
+    cJSON *root = cJSON_CreateObject();
+    cJSON_AddNumberToObject(root, "seq", seq);
+    cJSON_AddBoolToObject(root, "connected", us.connected);
+    cJSON_AddStringToObject(root, "chip", us.chip_name);
+    char vp[16];
+    snprintf(vp, sizeof(vp), "%04X:%04X", us.vid, us.pid);
+    cJSON_AddStringToObject(root, "vidpid", us.connected ? vp : "");
+    cJSON_AddNumberToObject(root, "baud", us.baudrate);
+    cJSON_AddNumberToObject(root, "rx", us.rx_bytes);
+    cJSON_AddNumberToObject(root, "tx", us.tx_bytes);
+    cJSON_AddBoolToObject(root, "paused", usb_uart_is_paused());
+    cJSON_AddBoolToObject(root, "tcp_client", us.tcp_client_connected);
+    cJSON_AddStringToObject(root, "log", logbuf);
+    free(logbuf);
+
+    char *out = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    esp_err_t err = send_json(req, out ? out : "{\"seq\":0,\"log\":\"\"}");
+    free(out);
+    return err;
+}
+
+static esp_err_t h_serial_clear(httpd_req_t *req)
+{
+    if (!require_auth(req)) return ESP_OK;
+    usb_uart_clear_log();
+    return send_json(req, "{\"ok\":true}");
+}
+
+static esp_err_t h_serial_dtr_rts(httpd_req_t *req)
+{
+    if (!require_auth(req)) return ESP_OK;
+    char *body = read_body(req, 128);
     if (body) {
         cJSON *j = cJSON_Parse(body);
         free(body);
         if (j) {
-            cJSON *rh = cJSON_GetObjectItem(j, "raw_hex");
-            if (rh && cJSON_IsString(rh) && rh->valuestring[0]) {
-                uint8_t raw[64];
-                size_t n = 0;
-                const char *p = rh->valuestring;
-                while (p[0] && p[1] && n < sizeof(raw)) {
-                    int hi = hex_nibble(p[0]);
-                    int lo = hex_nibble(p[1]);
-                    if (hi >= 0 && lo >= 0) {
-                        raw[n++] = (uint8_t)((hi << 4) | lo);
-                        p += 2;
-                    } else {
-                        p++;
-                    }
-                }
-                if (n > 0) usb_uart_send_raw(raw, n);
-            }
-            cJSON *it = cJSON_GetObjectItem(j, "line");
-            if (it && cJSON_IsString(it)) {
-                usb_uart_send_line(it->valuestring);
+            cJSON *jd = cJSON_GetObjectItem(j, "dtr");
+            cJSON *jr = cJSON_GetObjectItem(j, "rts");
+            cJSON *jrst = cJSON_GetObjectItem(j, "pulse_reset");
+            if (jrst && cJSON_IsTrue(jrst)) {
+                usb_uart_set_dtr_rts(false, true);
+                vTaskDelay(pdMS_TO_TICKS(100));
+                usb_uart_set_dtr_rts(false, false);
+            } else {
+                usb_uart_set_dtr_rts(jd && cJSON_IsTrue(jd), jr && cJSON_IsTrue(jr));
             }
             cJSON_Delete(j);
         }
     }
     return send_json(req, "{\"ok\":true}");
+}
+
+static esp_err_t h_uart_tx(httpd_req_t *req)
+{
+    if (!require_auth(req)) return ESP_OK;
+    char *body = read_body(req, 16384);
+    if (!body) return send_json(req, "{\"ok\":false,\"error\":\"Empty body\"}");
+    cJSON *j = cJSON_Parse(body);
+    free(body);
+    if (!j) return send_json(req, "{\"ok\":false,\"error\":\"Bad JSON\"}");
+
+    // 1) Raw hex control key mode (Ctrl+C/D/Z/L/O/X, Tab, Esc, Arrows, Enter)
+    cJSON *rh = cJSON_GetObjectItem(j, "raw_hex");
+    if (rh && cJSON_IsString(rh) && rh->valuestring[0]) {
+        uint8_t raw[64];
+        size_t n = 0;
+        const char *p = rh->valuestring;
+        while (p[0] && p[1] && n < sizeof(raw)) {
+            int hi = hex_nibble(p[0]);
+            int lo = hex_nibble(p[1]);
+            if (hi >= 0 && lo >= 0) {
+                raw[n++] = (uint8_t)((hi << 4) | lo);
+                p += 2;
+            } else {
+                p++;
+            }
+        }
+        cJSON_Delete(j);
+        if (n == 0) return send_json(req, "{\"ok\":false,\"error\":\"Invalid raw_hex\"}");
+        esp_err_t e = usb_uart_write_sync(raw, n, 1500);
+        return send_json(req, e == ESP_OK ? "{\"ok\":true}" : "{\"ok\":false,\"error\":\"USB TX failed\"}");
+    }
+
+    // 2) Single or multi-line command batch mode (exact Flasher Box v1.5.0 PuTTY paste engine)
+    cJSON *jt = cJSON_GetObjectItem(j, "text");
+    if (!jt || !cJSON_IsString(jt)) jt = cJSON_GetObjectItem(j, "line");
+    cJSON *jnl = cJSON_GetObjectItem(j, "newline");
+    cJSON *jd = cJSON_GetObjectItem(j, "delay_ms");
+    bool nl = !jnl || cJSON_IsTrue(jnl);
+    int delay_ms = (jd && cJSON_IsNumber(jd)) ? jd->valueint : 80;
+    if (delay_ms < 0) delay_ms = 0;
+    if (delay_ms > 2000) delay_ms = 2000;
+
+    if (!jt || !cJSON_IsString(jt)) {
+        cJSON_Delete(j);
+        return send_json(req, "{\"ok\":false,\"error\":\"Missing text\"}");
+    }
+
+    const char *src = jt->valuestring;
+    size_t total = strlen(src);
+    int sent_lines = 0;
+    esp_err_t e = ESP_OK;
+
+    if (total == 0 && nl) {
+        e = usb_uart_write_sync((const uint8_t *)"\r\n", 2, 1000);
+        sent_lines = 1;
+    } else {
+        size_t pos = 0;
+        bool is_multiline = (strchr(src, '\n') != NULL);
+        while (pos < total && e == ESP_OK) {
+            size_t end = pos;
+            while (end < total && src[end] != '\n') end++;
+            size_t lstart = pos, lend = end;
+            if (lend > lstart && src[lend - 1] == '\r') lend--;
+            size_t llen = lend - lstart;
+            if (llen > 0 || !is_multiline) {
+                if (sent_lines > 0 && delay_ms > 0) vTaskDelay(pdMS_TO_TICKS((uint32_t)delay_ms));
+                if (llen > 0) e = usb_uart_write_sync((const uint8_t *)(src + lstart), llen, 2000);
+                if (e == ESP_OK && nl) e = usb_uart_write_sync((const uint8_t *)"\r\n", 2, 1000);
+                sent_lines++;
+            }
+            pos = (end < total) ? end + 1 : total;
+        }
+    }
+    cJSON_Delete(j);
+    char resp[64];
+    snprintf(resp, sizeof(resp), "{\"ok\":%s,\"lines\":%d}", e == ESP_OK ? "true" : "false", sent_lines);
+    return send_json(req, resp);
 }
 
 static esp_err_t h_uart_ctrl(httpd_req_t *req)
@@ -869,9 +970,12 @@ esp_err_t web_server_start(void)
         { .uri = "/api/actions",      .method = HTTP_GET,  .handler = h_actions_poll },
         { .uri = "/api/action",       .method = HTTP_POST, .handler = h_action_post },
         { .uri = "/api/touch",        .method = HTTP_POST, .handler = h_touch_inject },
-        { .uri = "/api/uart/tx",      .method = HTTP_POST, .handler = h_uart_tx },
+        { .uri = "/api/serial",       .method = HTTP_GET,  .handler = h_serial_get },
         { .uri = "/api/serial/send",  .method = HTTP_POST, .handler = h_uart_tx },
+        { .uri = "/api/serial/clear", .method = HTTP_POST, .handler = h_serial_clear },
         { .uri = "/api/serial/baud",  .method = HTTP_POST, .handler = h_serial_baud },
+        { .uri = "/api/serial/dtr_rts", .method = HTTP_POST, .handler = h_serial_dtr_rts },
+        { .uri = "/api/uart/tx",      .method = HTTP_POST, .handler = h_uart_tx },
         { .uri = "/api/uart/ctrl",    .method = HTTP_POST, .handler = h_uart_ctrl },
         { .uri = "/api/wifi/connect", .method = HTTP_POST, .handler = h_wifi_connect },
         { .uri = "/api/wifi/clear",   .method = HTTP_POST, .handler = h_wifi_clear },

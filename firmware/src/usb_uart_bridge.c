@@ -1,7 +1,11 @@
+// Universal USB-UART Host Bridge ported from esp32s3-wifi-flasher-box v1.5.0 (usb_vcp_host.c)
+// Supports: CP210x, CH340/CH341 (exact Linux divisor), FTDI (per-MPS 2B status strip),
+//           PL2303 (H/HX/HXA/HXD/TA/G), and USB CDC-ACM (Espressif 303A:*, CH343, CH9102, etc.)
 #include "usb_uart_bridge.h"
 
 #include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "esp_heap_caps.h"
@@ -19,17 +23,23 @@ static const char *TAG = "usb_uart";
 #define VID_FTDI    0x0403
 #define VID_PL2303  0x067B
 
-static SemaphoreHandle_t s_lock = NULL;
-static SemaphoreHandle_t s_ctrl_done = NULL;
+#define OUT_XFER_SIZE  1024
+#define IN_XFER_SIZE   512
+#define CTRL_XFER_SIZE (sizeof(usb_setup_packet_t) + 64)
 
-// PSRAM line ring buffer for Mimo 720-S live terminal
-static char (*s_lines)[UART_LOG_LINE_LEN] = NULL;
-static int s_line_head = 0;
-static int s_line_count = 0;
-static char s_cur_line[UART_LOG_LINE_LEN];
-static int s_cur_pos = 0;
+static SemaphoreHandle_t s_lock = NULL;
+static SemaphoreHandle_t s_ctrl_mutex = NULL;
+static SemaphoreHandle_t s_ctrl_sem = NULL;
+static SemaphoreHandle_t s_out_mutex = NULL;
+static SemaphoreHandle_t s_out_sem = NULL;
+
+// 32 KB continuous PSRAM monitor ring buffer (exact Flasher Box v1.5.0 design)
+static char *s_mon_ring = NULL;
+static size_t s_mon_head = 0;
+static size_t s_mon_len = 0;
+static uint32_t s_mon_seq = 1;
+static int s_ansi_st = 0;
 static volatile bool s_paused = false;
-static volatile uint32_t s_log_ver = 1;
 
 // Active USB-UART device state
 static usb_host_client_handle_t s_client = NULL;
@@ -41,8 +51,10 @@ static uint16_t s_mps = 64;
 static uint32_t s_baud = 115200;
 static uint32_t s_rx_bytes = 0, s_tx_bytes = 0;
 static volatile bool s_ready = false;
+static volatile bool s_gone = false;
 static volatile bool s_need_init = false;
-static volatile bool s_need_baud = false;
+static volatile bool s_ctrl_done = false;
+static volatile bool s_out_done = false;
 
 static usb_transfer_t *s_rx_xfer = NULL;
 static usb_transfer_t *s_tx_xfer = NULL;
@@ -63,264 +75,335 @@ static const char *chip_name_str(uart_chip_type_t c)
     }
 }
 
-static void ctrl_cb(usb_transfer_t *xfer)
+static void mon_push_bytes(const uint8_t *buf, size_t len)
 {
-    (void)xfer;
-    if (s_ctrl_done) xSemaphoreGive(s_ctrl_done);
-}
-
-static esp_err_t send_ctrl(uint8_t bmReqType, uint8_t bReq, uint16_t wVal, uint16_t wIdx,
-                           const uint8_t *data, uint16_t len)
-{
-    if (!s_dev || !s_ctrl_xfer || !s_client || len > 32) return ESP_ERR_INVALID_STATE;
-    usb_setup_packet_t *s = (usb_setup_packet_t *)s_ctrl_xfer->data_buffer;
-    s->bmRequestType = bmReqType;
-    s->bRequest = bReq;
-    s->wValue = wVal;
-    s->wIndex = wIdx;
-    s->wLength = len;
-    if (data && len > 0) {
-        memcpy(s_ctrl_xfer->data_buffer + sizeof(usb_setup_packet_t), data, len);
-    }
-    s_ctrl_xfer->device_handle = s_dev;
-    s_ctrl_xfer->bEndpointAddress = 0x00;
-    s_ctrl_xfer->num_bytes = sizeof(usb_setup_packet_t) + len;
-    s_ctrl_xfer->callback = ctrl_cb;
-    s_ctrl_xfer->timeout_ms = 500;
-
-    xSemaphoreTake(s_ctrl_done, 0);
-    esp_err_t err = usb_host_transfer_submit_control(s_client, s_ctrl_xfer);
-    if (err == ESP_OK) {
-        xSemaphoreTake(s_ctrl_done, pdMS_TO_TICKS(600));
-    }
-    return err;
-}
-
-static void configure_uart_chip(uint32_t baud)
-{
-    if (!s_dev) return;
-    if (s_chip == UART_CHIP_CP210X) {
-        send_ctrl(0x41, 0x00, 0x0001, s_intf, NULL, 0); // IFC_ENABLE
-        uint8_t b[4] = {
-            (uint8_t)(baud & 0xFF), (uint8_t)((baud >> 8) & 0xFF),
-            (uint8_t)((baud >> 16) & 0xFF), (uint8_t)((baud >> 24) & 0xFF)
-        };
-        send_ctrl(0x41, 0x1E, 0x0000, s_intf, b, 4);    // SET_BAUDRATE
-        send_ctrl(0x41, 0x03, 0x0800, s_intf, NULL, 0); // 8N1
-        send_ctrl(0x41, 0x07, 0x0303, s_intf, NULL, 0); // DTR/RTS on
-    } else if (s_chip == UART_CHIP_CH34X) {
-        send_ctrl(0x40, 0xA1, 0x0000, 0x0000, NULL, 0); // SERIAL_INIT
-        // CH340 baudrate divisor (standard 9600 / 57600 / 115200 / 460800 / 921600)
-        uint16_t wval = 0x1312, widx = 0xCC03; // 115200 default
-        if (baud == 9600)        { wval = 0x1312; widx = 0xB202; }
-        else if (baud == 57600)  { wval = 0x1312; widx = 0x9803; }
-        else if (baud == 460800) { wval = 0x1312; widx = 0xF306; }
-        else if (baud == 921600) { wval = 0x1312; widx = 0xF307; }
-        send_ctrl(0x40, 0x9A, wval, widx, NULL, 0);
-        send_ctrl(0x40, 0x9A, 0x2518, 0x00C3, NULL, 0); // 8N1
-        send_ctrl(0x40, 0xA4, 0xFF9F, 0x0000, NULL, 0); // DTR/RTS
-    } else if (s_chip == UART_CHIP_FTDI) {
-        send_ctrl(0x40, 0x00, 0x0000, s_intf + 1, NULL, 0); // Reset
-        uint32_t div = 3000000 / (baud ? baud : 115200);
-        send_ctrl(0x40, 0x03, (uint16_t)(div & 0x3FFF), s_intf + 1, NULL, 0);
-        send_ctrl(0x40, 0x04, 0x0008, s_intf + 1, NULL, 0); // 8N1
-    } else if (s_chip == UART_CHIP_PL2303) {
-        // Linux kernel drivers/usb/serial/pl2303.c standard HX/HXA/HXD init sequence
-        uint8_t dummy[1] = {0};
-        send_ctrl(0xC0, 0x01, 0x8484, 0x0000, dummy, 1);
-        send_ctrl(0x40, 0x01, 0x0404, 0x0000, NULL, 0);
-        send_ctrl(0xC0, 0x01, 0x8484, 0x0000, dummy, 1);
-        send_ctrl(0xC0, 0x01, 0x8383, 0x0000, dummy, 1);
-        send_ctrl(0xC0, 0x01, 0x8484, 0x0000, dummy, 1);
-        send_ctrl(0x40, 0x01, 0x0404, 0x0001, NULL, 0);
-        send_ctrl(0xC0, 0x01, 0x8484, 0x0000, dummy, 1);
-        send_ctrl(0xC0, 0x01, 0x8383, 0x0000, dummy, 1);
-        send_ctrl(0x40, 0x01, 0x0000, 0x0001, NULL, 0);
-        send_ctrl(0x40, 0x01, 0x0001, 0x0000, NULL, 0);
-        send_ctrl(0x40, 0x01, 0x0002, 0x0044, NULL, 0);
-        send_ctrl(0x40, 0x01, 0x0008, 0x0000, NULL, 0);
-        send_ctrl(0x40, 0x01, 0x0009, 0x0000, NULL, 0);
-        uint8_t lc[7] = {
-            (uint8_t)(baud & 0xFF), (uint8_t)((baud >> 8) & 0xFF),
-            (uint8_t)((baud >> 16) & 0xFF), (uint8_t)((baud >> 24) & 0xFF),
-            0x00, 0x00, 0x08 // 1 stop, no parity, 8 data bits
-        };
-        send_ctrl(0x21, 0x20, 0x0000, 0x0000, lc, 7);   // SET_LINE_CODING
-        send_ctrl(0x21, 0x22, 0x0003, 0x0000, NULL, 0); // DTR + RTS ON
-    } else if (s_chip == UART_CHIP_CDC_ACM) {
-        uint8_t lc[7] = {
-            (uint8_t)(baud & 0xFF), (uint8_t)((baud >> 8) & 0xFF),
-            (uint8_t)((baud >> 16) & 0xFF), (uint8_t)((baud >> 24) & 0xFF),
-            0x00, 0x00, 0x08 // 1 stop, no parity, 8 data bits
-        };
-        send_ctrl(0x21, 0x20, 0x0000, 0, lc, 7);       // SET_LINE_CODING
-        send_ctrl(0x21, 0x22, 0x0003, 0, NULL, 0);     // SET_CONTROL_LINE_STATE (DTR+RTS)
-    }
-    ESP_LOGI(TAG, "Configured %s at %lu bps", chip_name_str(s_chip), (unsigned long)baud);
-}
-
-static void push_line_locked(const char *line)
-{
-    if (!s_lines) return;
-    snprintf(s_lines[s_line_head], UART_LOG_LINE_LEN, "%s", line);
-    s_line_head = (s_line_head + 1) % UART_LOG_MAX_LINES;
-    if (s_line_count < UART_LOG_MAX_LINES) s_line_count++;
-    s_log_ver++;
-}
-
-static void ingest_rx_bytes(const uint8_t *buf, int len)
-{
-    if (len <= 0) return;
-    // Strip FTDI 2-byte modem status header if present
-    if (s_chip == UART_CHIP_FTDI) {
-        if (len <= 2) return;
-        buf += 2;
-        len -= 2;
-    }
-    s_rx_bytes += (uint32_t)len;
-
-    // Forward raw stream to connected TCP :2323 client (Zorin / Mac)
-    int cli = s_tcp_client;
-    if (cli >= 0) {
-        send(cli, buf, (size_t)len, MSG_DONTWAIT);
-    }
-
-    if (s_paused || !s_lines) return;
-
+    if (!len || !s_mon_ring || !s_lock) return;
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    bool in_esc = false;
-    for (int i = 0; i < len; i++) {
+    for (size_t i = 0; i < len; i++) {
         uint8_t c = buf[i];
-        if (c == 0x1B) { in_esc = true; continue; }
-        if (in_esc) {
-            if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) in_esc = false;
+        // Cleanly strip ANSI CSI/OSC escape sequences so Web terminal stays readable
+        if (s_ansi_st == 0) {
+            if (c == 0x1B) { s_ansi_st = 1; continue; }
+        } else if (s_ansi_st == 1) {
+            if (c == '[') { s_ansi_st = 2; continue; }
+            if (c == ']') { s_ansi_st = 3; continue; }
+            s_ansi_st = 0;
+            continue;
+        } else if (s_ansi_st == 2) {
+            if (c >= 0x40 && c <= 0x7E) s_ansi_st = 0;
+            continue;
+        } else if (s_ansi_st == 3) {
+            if (c == 0x07 || c == '\\') s_ansi_st = 0;
             continue;
         }
+
         if (c == '\r') continue;
-        if (c == '\n') {
-            s_cur_line[s_cur_pos] = '\0';
-            if (s_cur_pos > 0) push_line_locked(s_cur_line);
-            s_cur_pos = 0;
-            s_cur_line[0] = '\0';
-        } else if (c == 0x08 || c == 0x7F) {
-            if (s_cur_pos > 0) {
-                s_cur_pos--;
-                s_cur_line[s_cur_pos] = '\0';
-                s_log_ver++;
-            }
-        } else if (c >= 0x20 && c < 0x7F) {
-            if (s_cur_pos < UART_LOG_LINE_LEN - 1) {
-                s_cur_line[s_cur_pos++] = (char)c;
-                s_cur_line[s_cur_pos] = '\0';
-                s_log_ver++;
-            } else {
-                s_cur_line[s_cur_pos] = '\0';
-                push_line_locked(s_cur_line);
-                s_cur_pos = 0;
-                s_cur_line[s_cur_pos++] = (char)c;
-                s_cur_line[s_cur_pos] = '\0';
-                s_log_ver++;
-            }
-        }
+        if (c < 0x20 && c != '\n' && c != '\t') continue;
+        if (c == 0x7F) continue;
+
+        s_mon_ring[s_mon_head] = (char)c;
+        s_mon_head = (s_mon_head + 1) % UART_MON_RING_SIZE;
+        if (s_mon_len < UART_MON_RING_SIZE) s_mon_len++;
+        s_mon_seq++;
     }
     xSemaphoreGive(s_lock);
 }
 
-static void rx_in_cb(usb_transfer_t *xfer)
+static void mon_push_str(const char *s)
 {
-    if (!s_ready || !s_dev) return;
-    if (xfer->status == USB_TRANSFER_STATUS_COMPLETED && xfer->actual_num_bytes > 0) {
-        ingest_rx_bytes(xfer->data_buffer, xfer->actual_num_bytes);
-    }
-    if (s_ready && s_dev && xfer->status == USB_TRANSFER_STATUS_COMPLETED) {
-        usb_host_transfer_submit(xfer);
-    }
+    if (!s) return;
+    mon_push_bytes((const uint8_t *)s, strlen(s));
+}
+
+static void ctrl_cb(usb_transfer_t *xfer)
+{
+    (void)xfer;
+    s_ctrl_done = true;
+    if (s_ctrl_sem) xSemaphoreGive(s_ctrl_sem);
 }
 
 static void tx_out_cb(usb_transfer_t *xfer)
 {
     (void)xfer;
+    s_out_done = true;
+    if (s_out_sem) xSemaphoreGive(s_out_sem);
 }
 
-static void usb_uart_tx(const uint8_t *data, size_t len)
+static esp_err_t ctrl_request(uint8_t bmReqType, uint8_t bReq, uint16_t wVal, uint16_t wIdx,
+                              uint16_t wLen, const uint8_t *tx_data)
 {
-    if (!s_ready || !s_dev || !s_tx_xfer || !s_ep_out || len == 0) return;
-    if (len > 64) len = 64;
-    memcpy(s_tx_xfer->data_buffer, data, len);
-    s_tx_xfer->device_handle = s_dev;
-    s_tx_xfer->bEndpointAddress = s_ep_out;
-    s_tx_xfer->num_bytes = len;
-    s_tx_xfer->callback = tx_out_cb;
-    s_tx_xfer->timeout_ms = 500;
-    if (usb_host_transfer_submit(s_tx_xfer) == ESP_OK) {
-        s_tx_bytes += (uint32_t)len;
+    if (!s_ctrl_mutex || wLen > 64) return ESP_ERR_INVALID_ARG;
+    xSemaphoreTake(s_ctrl_mutex, portMAX_DELAY);
+    if (!s_dev || s_gone || !s_ctrl_xfer || !s_client) {
+        xSemaphoreGive(s_ctrl_mutex);
+        return ESP_ERR_INVALID_STATE;
     }
+
+    usb_setup_packet_t *s = (usb_setup_packet_t *)s_ctrl_xfer->data_buffer;
+    s->bmRequestType = bmReqType;
+    s->bRequest = bReq;
+    s->wValue = wVal;
+    s->wIndex = wIdx;
+    s->wLength = wLen;
+    if (!(bmReqType & 0x80) && wLen > 0 && tx_data) {
+        memcpy(s_ctrl_xfer->data_buffer + sizeof(usb_setup_packet_t), tx_data, wLen);
+    }
+
+    s_ctrl_xfer->device_handle = s_dev;
+    s_ctrl_xfer->bEndpointAddress = 0x00;
+    s_ctrl_xfer->num_bytes = sizeof(usb_setup_packet_t) + wLen;
+    s_ctrl_xfer->callback = ctrl_cb;
+    s_ctrl_xfer->timeout_ms = 1000;
+    s_ctrl_done = false;
+    xSemaphoreTake(s_ctrl_sem, 0);
+
+    esp_err_t err = usb_host_transfer_submit_control(s_client, s_ctrl_xfer);
+    if (err == ESP_OK) {
+        if (xSemaphoreTake(s_ctrl_sem, pdMS_TO_TICKS(1200)) != pdTRUE) {
+            err = ESP_ERR_TIMEOUT;
+        } else if (s_ctrl_xfer->status != USB_TRANSFER_STATUS_COMPLETED) {
+            err = ESP_FAIL;
+        }
+    }
+    xSemaphoreGive(s_ctrl_mutex);
+    return err;
+}
+
+esp_err_t usb_uart_set_baudrate(uint32_t baud)
+{
+    if (baud == 0) return ESP_ERR_INVALID_ARG;
+    s_baud = baud;
+    if (!s_dev || s_gone) return ESP_OK;
+
+    esp_err_t err = ESP_ERR_NOT_SUPPORTED;
+    switch (s_chip) {
+    case UART_CHIP_CDC_ACM:
+    case UART_CHIP_PL2303: {
+        uint8_t lc[7] = {
+            (uint8_t)(baud & 0xFF), (uint8_t)((baud >> 8) & 0xFF),
+            (uint8_t)((baud >> 16) & 0xFF), (uint8_t)((baud >> 24) & 0xFF),
+            0, 0, 8 // 1 stop, no parity, 8 data bits
+        };
+        err = ctrl_request(0x21, 0x20, 0x0000, (s_chip == UART_CHIP_PL2303) ? 0 : s_intf, sizeof(lc), lc);
+        break;
+    }
+    case UART_CHIP_CH34X: {
+        // Exact Linux ch341_get_divisor() formula (from Flasher Box v1.5.0)
+        uint32_t a;
+        uint8_t b;
+        if (baud == 921600) {
+            a = 0xF3; b = 0x87;
+        } else if (baud >= 23529) {
+            a = 256u - (6000000u + baud / 2u) / baud;
+            b = 0x83;
+        } else {
+            a = 256u - (750000u + baud / 2u) / baud;
+            b = 0x82;
+        }
+        uint16_t wIdx = (uint16_t)(((a & 0xFFu) << 8) | b);
+        err = ctrl_request(0x40, 0x9A, 0x1312, wIdx, 0, NULL);
+        if (err == ESP_OK) ctrl_request(0x40, 0x9A, 0x0F2C, 0x0008, 0, NULL);
+        break;
+    }
+    case UART_CHIP_CP210X: {
+        uint8_t b[4] = {
+            (uint8_t)(baud & 0xFF), (uint8_t)((baud >> 8) & 0xFF),
+            (uint8_t)((baud >> 16) & 0xFF), (uint8_t)((baud >> 24) & 0xFF),
+        };
+        err = ctrl_request(0x41, 0x1E, 0x0000, s_intf, sizeof(b), b);
+        break;
+    }
+    case UART_CHIP_FTDI: {
+        uint16_t val = (uint16_t)(3000000u / baud);
+        if (baud == 115200) val = 0x001A;
+        else if (baud == 230400) val = 0x000D;
+        else if (baud == 460800) val = 0x4006;
+        else if (baud == 921600) val = 0x8003;
+        err = ctrl_request(0x40, 0x03, val, (uint16_t)(s_intf + 1u), 0, NULL);
+        break;
+    }
+    default:
+        break;
+    }
+    ESP_LOGI(TAG, "Set %s baud=%lu -> %s", chip_name_str(s_chip), (unsigned long)baud, esp_err_to_name(err));
+    char msg[64];
+    snprintf(msg, sizeof(msg), "\n[UART] Baudrate -> %lu bps\n", (unsigned long)baud);
+    mon_push_str(msg);
+    return err;
+}
+
+esp_err_t usb_uart_set_dtr_rts(bool dtr, bool rts)
+{
+    if (!s_dev || s_gone) return ESP_ERR_INVALID_STATE;
+    switch (s_chip) {
+    case UART_CHIP_CDC_ACM:
+    case UART_CHIP_PL2303: {
+        uint16_t val = (uint16_t)((dtr ? 0x01u : 0) | (rts ? 0x02u : 0));
+        return ctrl_request(0x21, 0x22, val, (s_chip == UART_CHIP_PL2303) ? 0 : s_intf, 0, NULL);
+    }
+    case UART_CHIP_CH34X: {
+        uint16_t val = (uint16_t)((~(uint8_t)((dtr ? (1u << 5) : 0) | (rts ? (1u << 6) : 0))) & 0xFFu);
+        return ctrl_request(0x40, 0xA4, val, 0, 0, NULL);
+    }
+    case UART_CHIP_CP210X: {
+        uint16_t val = (uint16_t)(0x0300u | (dtr ? 0x01u : 0) | (rts ? 0x02u : 0));
+        return ctrl_request(0x41, 0x07, val, s_intf, 0, NULL);
+    }
+    case UART_CHIP_FTDI: {
+        uint16_t val = (uint16_t)(0x0300u | (dtr ? 0x01u : 0) | (rts ? 0x02u : 0));
+        return ctrl_request(0x40, 0x01, val, (uint16_t)(s_intf + 1u), 0, NULL);
+    }
+    default:
+        return ESP_ERR_NOT_SUPPORTED;
+    }
+}
+
+static void init_uart_chip(void)
+{
+    if (!s_dev || s_gone) return;
+    switch (s_chip) {
+    case UART_CHIP_CP210X:
+        ctrl_request(0x41, 0x00, 0x0001, s_intf, 0, NULL); // IFC_ENABLE
+        ctrl_request(0x41, 0x03, 0x0800, s_intf, 0, NULL); // 8N1
+        break;
+    case UART_CHIP_CH34X:
+        ctrl_request(0x40, 0xA1, 0x0000, 0x0000, 0, NULL);
+        ctrl_request(0x40, 0x9A, 0x2518, 0x00C3, 0, NULL);
+        break;
+    case UART_CHIP_FTDI:
+        ctrl_request(0x40, 0x00, 0x0000, (uint16_t)(s_intf + 1u), 0, NULL); // RESET
+        ctrl_request(0x40, 0x04, 0x0008, (uint16_t)(s_intf + 1u), 0, NULL); // 8N1
+        break;
+    case UART_CHIP_PL2303:
+        // Proven Flasher Box v1.5.0 PL2303 init (compatible with H/HX/HXA/HXD/TA/G)
+        ctrl_request(0x40, 0x01, 0x0000, 0x0000, 0, NULL);
+        ctrl_request(0x40, 0x01, 0x0001, 0x0000, 0, NULL);
+        ctrl_request(0x40, 0x01, 0x0002, 0x0044, 0, NULL);
+        break;
+    case UART_CHIP_CDC_ACM:
+    default:
+        break;
+    }
+    usb_uart_set_baudrate(s_baud);
+    usb_uart_set_dtr_rts(true, true);
+}
+
+static void ingest_rx_bytes(const uint8_t *buf, size_t len)
+{
+    if (len == 0) return;
+    s_rx_bytes += (uint32_t)len;
+
+    // Forward raw stream to connected TCP :2323 client (Mac / Zorin / PuTTY Raw)
+    int cli = s_tcp_client;
+    if (cli >= 0) {
+        send(cli, buf, len, MSG_DONTWAIT);
+    }
+
+    if (!s_paused) {
+        mon_push_bytes(buf, len);
+    }
+}
+
+static void rx_in_cb(usb_transfer_t *xfer)
+{
+    if (!s_ready || !s_dev || s_gone) return;
+    if (xfer->status == USB_TRANSFER_STATUS_COMPLETED && xfer->actual_num_bytes > 0) {
+        const uint8_t *buf = xfer->data_buffer;
+        size_t got = (size_t)xfer->actual_num_bytes;
+        if (s_chip == UART_CHIP_FTDI) {
+            // FTDI prepends 2 modem-status bytes per MPS (64B) packet
+            size_t mps = s_mps ? s_mps : 64;
+            for (size_t off = 0; off < got; off += mps) {
+                size_t chunk = (got - off) < mps ? (got - off) : mps;
+                if (chunk > 2) ingest_rx_bytes(buf + off + 2, chunk - 2);
+            }
+        } else {
+            ingest_rx_bytes(buf, got);
+        }
+    }
+    if (s_ready && s_dev && !s_gone && xfer->status == USB_TRANSFER_STATUS_COMPLETED) {
+        usb_host_transfer_submit(xfer);
+    }
+}
+
+// Synchronous Bulk OUT write (ported from Flasher Box v1.5.0 — zero dropped bytes!)
+esp_err_t usb_uart_write_sync(const uint8_t *data, size_t len, uint32_t timeout_ms)
+{
+    if (!data || len == 0) return ESP_OK;
+    if (!s_out_mutex) return ESP_ERR_INVALID_STATE;
+    xSemaphoreTake(s_out_mutex, portMAX_DELAY);
+    if (!s_ready || !s_dev || s_gone || !s_tx_xfer || !s_ep_out) {
+        xSemaphoreGive(s_out_mutex);
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    esp_err_t err = ESP_OK;
+    size_t off = 0;
+    while (off < len && err == ESP_OK) {
+        if (!s_ready || !s_dev || s_gone) { err = ESP_ERR_INVALID_STATE; break; }
+        size_t chunk = len - off;
+        if (chunk > OUT_XFER_SIZE) chunk = OUT_XFER_SIZE;
+        memcpy(s_tx_xfer->data_buffer, data + off, chunk);
+        s_tx_xfer->device_handle = s_dev;
+        s_tx_xfer->bEndpointAddress = s_ep_out;
+        s_tx_xfer->num_bytes = chunk;
+        s_tx_xfer->callback = tx_out_cb;
+        s_tx_xfer->timeout_ms = timeout_ms;
+        s_out_done = false;
+        xSemaphoreTake(s_out_sem, 0);
+
+        err = usb_host_transfer_submit(s_tx_xfer);
+        if (err == ESP_OK) {
+            if (xSemaphoreTake(s_out_sem, pdMS_TO_TICKS(timeout_ms + 200)) != pdTRUE) {
+                err = ESP_ERR_TIMEOUT;
+            } else if (s_tx_xfer->status != USB_TRANSFER_STATUS_COMPLETED) {
+                err = ESP_FAIL;
+            } else {
+                s_tx_bytes += (uint32_t)chunk;
+            }
+        }
+        off += chunk;
+    }
+    xSemaphoreGive(s_out_mutex);
+    return err;
 }
 
 void usb_uart_send_raw(const uint8_t *data, size_t len)
 {
-    if (!data || len == 0) return;
-    size_t off = 0;
-    while (off < len) {
-        size_t chunk = len - off;
-        if (chunk > 64) chunk = 64;
-        usb_uart_tx(data + off, chunk);
-        off += chunk;
-        if (off < len) vTaskDelay(pdMS_TO_TICKS(5));
-    }
+    usb_uart_write_sync(data, len, 1000);
 }
 
 void usb_uart_send_line(const char *line)
 {
     if (!line) return;
     size_t len = strlen(line);
-    char echo[UART_LOG_LINE_LEN];
-    snprintf(echo, sizeof(echo), "> %s", line);
-    xSemaphoreTake(s_lock, portMAX_DELAY);
-    push_line_locked(echo);
-    xSemaphoreGive(s_lock);
-
-    if (!s_ready || !s_dev || !s_ep_out) return;
-    char out[72];
-    if (len > 60) len = 60;
-    memcpy(out, line, len);
-    out[len++] = '\r';
-    out[len++] = '\n';
-    usb_uart_tx((const uint8_t *)out, len);
+    if (len > 0) usb_uart_write_sync((const uint8_t *)line, len, 1500);
+    usb_uart_write_sync((const uint8_t *)"\r\n", 2, 1000);
 }
 
 static void uart_worker_task(void *arg)
 {
     (void)arg;
     for (;;) {
-        if (s_need_init && s_dev) {
+        if (s_need_init && s_dev && !s_gone) {
             s_need_init = false;
-            configure_uart_chip(s_baud);
+            init_uart_chip();
             s_ready = true;
-            if (s_rx_xfer && s_dev && s_ep_in) {
+            if (s_rx_xfer && s_dev && s_ep_in && !s_gone) {
+                size_t xlen = s_mps ? s_mps : 64;
+                if (xlen > IN_XFER_SIZE) xlen = IN_XFER_SIZE;
                 s_rx_xfer->device_handle = s_dev;
                 s_rx_xfer->bEndpointAddress = s_ep_in;
-                s_rx_xfer->num_bytes = s_mps < 64 ? 64 : s_mps;
+                s_rx_xfer->num_bytes = xlen;
                 s_rx_xfer->callback = rx_in_cb;
                 s_rx_xfer->timeout_ms = 0;
                 usb_host_transfer_submit(s_rx_xfer);
             }
             char msg[96];
-            snprintf(msg, sizeof(msg), "[UART] Connected %s (%04X:%04X) @ %lu bps",
+            snprintf(msg, sizeof(msg), "[UART] Connected %s (%04X:%04X) @ %lu bps\n",
                      chip_name_str(s_chip), s_vid, s_pid, (unsigned long)s_baud);
             mission_state_push_log(msg);
-            xSemaphoreTake(s_lock, portMAX_DELAY);
-            push_line_locked(msg);
-            xSemaphoreGive(s_lock);
-        }
-        if (s_need_baud && s_ready && s_dev) {
-            s_need_baud = false;
-            configure_uart_chip(s_baud);
-            char msg[64];
-            snprintf(msg, sizeof(msg), "[UART] Baudrate -> %lu bps", (unsigned long)s_baud);
-            xSemaphoreTake(s_lock, portMAX_DELAY);
-            push_line_locked(msg);
-            xSemaphoreGive(s_lock);
+            mon_push_str(msg);
         }
         vTaskDelay(pdMS_TO_TICKS(50));
     }
@@ -330,10 +413,7 @@ static void uart_tcp_server_task(void *arg)
 {
     (void)arg;
     int srv = socket(AF_INET, SOCK_STREAM, IPPROTO_IP);
-    if (srv < 0) {
-        vTaskDelete(NULL);
-        return;
-    }
+    if (srv < 0) { vTaskDelete(NULL); return; }
     int opt = 1;
     setsockopt(srv, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
 
@@ -349,24 +429,20 @@ static void uart_tcp_server_task(void *arg)
     }
     ESP_LOGI(TAG, "TCP Serial Bridge listening on port %d", UART_TCP_PORT);
 
-    uint8_t buf[64];
+    uint8_t buf[256];
     for (;;) {
         struct sockaddr_in caddr;
         socklen_t clen = sizeof(caddr);
         int cli = accept(srv, (struct sockaddr *)&caddr, &clen);
-        if (cli < 0) {
-            vTaskDelay(pdMS_TO_TICKS(100));
-            continue;
-        }
+        if (cli < 0) { vTaskDelay(pdMS_TO_TICKS(100)); continue; }
         int nodelay = 1;
         setsockopt(cli, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
         s_tcp_client = cli;
         ESP_LOGI(TAG, "TCP Serial client connected");
-
         for (;;) {
             int n = recv(cli, buf, sizeof(buf), 0);
             if (n <= 0) break;
-            usb_uart_tx(buf, (size_t)n);
+            usb_uart_write_sync(buf, (size_t)n, 1000);
         }
         s_tcp_client = -1;
         close(cli);
@@ -377,11 +453,12 @@ static void uart_tcp_server_task(void *arg)
 esp_err_t usb_uart_bridge_start(void)
 {
     s_lock = xSemaphoreCreateMutex();
-    s_ctrl_done = xSemaphoreCreateBinary();
-    s_lines = heap_caps_calloc(UART_LOG_MAX_LINES, UART_LOG_LINE_LEN, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!s_lines) {
-        s_lines = calloc(UART_LOG_MAX_LINES, UART_LOG_LINE_LEN);
-    }
+    s_ctrl_mutex = xSemaphoreCreateMutex();
+    s_ctrl_sem = xSemaphoreCreateBinary();
+    s_out_mutex = xSemaphoreCreateMutex();
+    s_out_sem = xSemaphoreCreateBinary();
+    s_mon_ring = heap_caps_calloc(1, UART_MON_RING_SIZE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!s_mon_ring) s_mon_ring = calloc(1, UART_MON_RING_SIZE);
     xTaskCreatePinnedToCore(uart_worker_task, "uart_wrk", 3072, NULL, 4, NULL, 1);
     xTaskCreatePinnedToCore(uart_tcp_server_task, "uart_tcp", 3072, NULL, 3, NULL, 0);
     return ESP_OK;
@@ -420,7 +497,7 @@ bool usb_uart_is_supported_device(const usb_device_desc_t *dd, const usb_config_
                 if (ep->bEndpointAddress & 0x80) {
                     if (!ep_in || found_cdc_data) {
                         ep_in = ep->bEndpointAddress;
-                        mps = ep->wMaxPacketSize;
+                        mps = ep->wMaxPacketSize & 0x07FF;
                         best_if = cur_if;
                     }
                 } else {
@@ -451,19 +528,20 @@ esp_err_t usb_uart_attach(usb_host_client_handle_t client, usb_device_handle_t d
 
     s_client = client;
     s_dev = dev;
+    s_gone = false;
     s_vid = vid;
     s_pid = pid;
     s_chip = chip;
     s_intf = intf;
     s_ep_in = ep_in;
     s_ep_out = ep_out;
-    s_mps = mps;
+    s_mps = mps ? mps : 64;
     s_rx_bytes = 0;
     s_tx_bytes = 0;
 
-    if (!s_ctrl_xfer) usb_host_transfer_alloc(64, 0, &s_ctrl_xfer);
-    if (!s_rx_xfer)   usb_host_transfer_alloc(mps < 64 ? 64 : mps, 0, &s_rx_xfer);
-    if (!s_tx_xfer)   usb_host_transfer_alloc(64, 0, &s_tx_xfer);
+    if (!s_ctrl_xfer) usb_host_transfer_alloc(CTRL_XFER_SIZE, 0, &s_ctrl_xfer);
+    if (!s_rx_xfer)   usb_host_transfer_alloc(IN_XFER_SIZE, 0, &s_rx_xfer);
+    if (!s_tx_xfer)   usb_host_transfer_alloc(OUT_XFER_SIZE, 0, &s_tx_xfer);
 
     s_need_init = true;
     return ESP_OK;
@@ -472,6 +550,7 @@ esp_err_t usb_uart_attach(usb_host_client_handle_t client, usb_device_handle_t d
 void usb_uart_detach(usb_device_handle_t dev)
 {
     if (!dev || dev != s_dev) return;
+    s_gone = true;
     s_ready = false;
     s_need_init = false;
     usb_host_interface_release(s_client, s_dev, s_intf);
@@ -480,6 +559,7 @@ void usb_uart_detach(usb_device_handle_t dev)
     s_chip = UART_CHIP_NONE;
     s_ep_in = 0;
     s_ep_out = 0;
+    mon_push_str("\n[UART] Device disconnected\n");
     ESP_LOGW(TAG, "USB-UART detached");
 }
 
@@ -488,27 +568,21 @@ bool usb_uart_owns_device(usb_device_handle_t dev)
     return (dev != NULL && dev == s_dev);
 }
 
-void usb_uart_set_baudrate(uint32_t baud)
-{
-    s_baud = baud;
-    if (s_ready && s_dev) s_need_baud = true;
-}
-
 void usb_uart_clear_log(void)
 {
     if (!s_lock) return;
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    s_line_head = 0;
-    s_line_count = 0;
-    s_cur_pos = 0;
-    s_log_ver++;
+    s_mon_head = 0;
+    s_mon_len = 0;
+    s_ansi_st = 0;
+    s_mon_seq++;
     xSemaphoreGive(s_lock);
 }
 
 void usb_uart_set_paused(bool paused)
 {
     s_paused = paused;
-    s_log_ver++;
+    s_mon_seq++;
 }
 
 bool usb_uart_is_paused(void)
@@ -518,25 +592,24 @@ bool usb_uart_is_paused(void)
 
 uint32_t usb_uart_get_log_version(void)
 {
-    return s_log_ver;
+    return s_mon_seq;
 }
 
-int usb_uart_copy_recent_lines(char dst[][UART_LOG_LINE_LEN], int max_lines)
+size_t usb_uart_get_monitor_log(char *out, size_t max_len, uint32_t *seq_out)
 {
-    if (!s_lock || !s_lines || max_lines <= 0) return 0;
+    if (!out || max_len == 0) return 0;
+    out[0] = '\0';
+    if (!s_lock || !s_mon_ring) return 0;
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    int has_cur = (s_cur_pos > 0) ? 1 : 0;
-    int want = max_lines - has_cur;
-    if (want < 0) want = 0;
-    int n = s_line_count < want ? s_line_count : want;
-    int start = (s_line_head - n + UART_LOG_MAX_LINES) % UART_LOG_MAX_LINES;
-    for (int i = 0; i < n; i++) {
-        memcpy(dst[i], s_lines[(start + i) % UART_LOG_MAX_LINES], UART_LOG_LINE_LEN);
-    }
-    if (has_cur && n < max_lines) {
-        snprintf(dst[n], UART_LOG_LINE_LEN, "%s", s_cur_line);
-        n++;
-    }
+    if (seq_out) *seq_out = s_mon_seq;
+    size_t n = s_mon_len;
+    if (n >= max_len) n = max_len - 1;
+    size_t start = (s_mon_head + UART_MON_RING_SIZE - n) % UART_MON_RING_SIZE;
+    size_t first = UART_MON_RING_SIZE - start;
+    if (first > n) first = n;
+    memcpy(out, s_mon_ring + start, first);
+    if (n > first) memcpy(out + first, s_mon_ring, n - first);
+    out[n] = '\0';
     xSemaphoreGive(s_lock);
     return n;
 }

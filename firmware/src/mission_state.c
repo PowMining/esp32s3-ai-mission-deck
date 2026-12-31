@@ -124,7 +124,7 @@ void mission_state_init(void)
     str_copy(s_state.date_str, sizeof(s_state.date_str), "Waiting for Server...");
     str_copy(s_state.uptime_str, sizeof(s_state.uptime_str), "0m");
     s_state.state_version = 1;
-    push_log_locked("[DECK] Zorin AI Mission Deck v3.8.1 initialized");
+    push_log_locked("[DECK] Zorin AI Mission Deck v3.9.0 initialized");
     push_log_locked("[DECK] Waiting for Zorin Bridge telemetry...");
 }
 

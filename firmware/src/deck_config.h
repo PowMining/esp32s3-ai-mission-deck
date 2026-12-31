@@ -6,7 +6,7 @@
 
 #include "esp_err.h"
 
-#define DECK_FW_VERSION "v3.8.1"
+#define DECK_FW_VERSION "v3.9.0"
 
 typedef struct {
     bool cloud_mode;          // true = Cloudflare Relay HTTPS, false = Local LAN Direct

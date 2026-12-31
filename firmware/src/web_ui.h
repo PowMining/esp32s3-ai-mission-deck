@@ -171,7 +171,7 @@ details.acc[open] summary{border-bottom:1px solid rgba(255,255,255,.07)}
     <div class="brand">
       <span class="dot" id="dStatus"></span>
       <span id="pHost">Mission Deck</span>
-      <span class="ver" id="pVer">v3.8.1</span>
+      <span class="ver" id="pVer">v3.9.0</span>
     </div>
     <div class="seg">
       <button class="on" id="tabDash" onclick="setTab('dash')">Overview</button>
@@ -235,33 +235,42 @@ details.acc[open] summary{border-bottom:1px solid rgba(255,255,255,.07)}
         <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center">
           <select id="uBaudSel" onchange="setUartBaud(this.value)" style="width:auto;height:28px;padding:0 8px;border-radius:999px;font-size:11.5px">
             <option value="9600">9600</option>
+            <option value="19200">19200</option>
+            <option value="38400">38400</option>
             <option value="57600">57600</option>
             <option value="115200" selected>115200</option>
+            <option value="230400">230400</option>
             <option value="460800">460800</option>
             <option value="921600">921600</option>
           </select>
           <input id="serFilter" placeholder="Filter..." style="width:120px;height:28px;border-radius:999px;font-size:11.5px" oninput="renderSerial()">
           <button class="btn sm" id="btnUartPause" onclick="uartCtrl('pause')">Pause</button>
-          <button class="btn sm" onclick="uartCtrl('clear')">Clear</button>
+          <button class="btn sm" onclick="clearSerial()">Clear</button>
+          <button class="btn sm" onclick="pulseReset()" title="DTR/RTS Reset">Reset</button>
           <button class="btn sm" onclick="copySerial()">Copy</button>
           <button class="btn sm" onclick="downloadSerial()">.txt</button>
         </div>
       </div>
 
-      <div class="term" id="uartLogBox">Direct USB-UART mode: Unplug Mimo 720-S and plug CP2102 / CH340 / FTDI / ESP32-CDC directly into the ESP32-S3 OTG port...</div>
+      <div class="term" id="uartLogBox">Direct USB-UART ready (CP210x / CH340 / FTDI / PL2303 / USB-CDC)...</div>
 
       <div class="qkeys">
         <button class="btn sm" onclick="sendRawHex('03')">^C</button>
         <button class="btn sm" onclick="sendRawHex('04')">^D</button>
         <button class="btn sm" onclick="sendRawHex('1A')">^Z</button>
         <button class="btn sm" onclick="sendRawHex('0C')">^L</button>
+        <button class="btn sm" onclick="sendRawHex('0F')">^O</button>
+        <button class="btn sm" onclick="sendRawHex('18')">^X</button>
         <button class="btn sm" onclick="sendRawHex('09')">Tab</button>
         <button class="btn sm" onclick="sendRawHex('1B')">Esc</button>
         <button class="btn sm" onclick="sendRawHex('1B5B41')">&#8593;</button>
         <button class="btn sm" onclick="sendRawHex('1B5B42')">&#8595;</button>
         <button class="btn sm" onclick="sendRawHex('0D')">Enter</button>
-        <select id="cmdHistSel" onchange="if(this.value){setCmdVal(this.value);this.value='';}" style="width:auto;max-width:170px;height:28px;padding:0 8px;border-radius:999px;font-size:11.5px">
-          <option value="">History (20)</option>
+        <select id="macroSel" onchange="if(this.value){sendMacro(this.value);this.value='';}" style="width:auto;max-width:140px;height:28px;padding:0 8px;border-radius:999px;font-size:11.5px">
+          <option value="">Macros...</option>
+        </select>
+        <select id="cmdHistSel" onchange="if(this.value){setCmdVal(this.value);this.value='';}" style="width:auto;max-width:150px;height:28px;padding:0 8px;border-radius:999px;font-size:11.5px">
+          <option value="">History</option>
         </select>
         <button class="btn sm" id="btnMulti" onclick="toggleMulti()">Multi</button>
       </div>
@@ -362,7 +371,7 @@ details.acc[open] summary{border-bottom:1px solid rgba(255,255,255,.07)}
     </details>
 
     <details class="acc">
-      <summary><span>Firmware OTA Update</span><span class="s-sub" id="otaVer">v3.8.1</span><span class="chev">&#9656;</span></summary>
+      <summary><span>Firmware OTA Update</span><span class="s-sub" id="otaVer">v3.9.0</span><span class="chev">&#9656;</span></summary>
       <div class="acc-body">
         <div class="row"><input id="otaFile" type="file" accept=".bin" style="flex:1"><button class="btn primary sm" onclick="uploadOta()">Upload OTA</button></div>
         <div id="otaMsg" style="font-size:11.5px;color:var(--mut)"></div>
@@ -372,8 +381,23 @@ details.acc[open] summary{border-bottom:1px solid rgba(255,255,255,.07)}
 </main>
 
 <script>
-let cfgLoaded=false, lastSerLines=[], authed=false, multiMode=false;
+let cfgLoaded=false, lastSerLog='', lastSerSeq=-1, curTab='dash', authed=false, multiMode=false;
 const HIST_KEY='zdeck_cmd_hist_v1';
+const MACROS=[
+  {n:'Check IP',c:'ip a || ifconfig'},
+  {n:'Sys Info',c:'uname -a && uptime && free -m'},
+  {n:'OpenWrt WiFi',c:'uci show wireless'},
+  {n:'AT Check',c:'AT'}
+];
+function initMacros(){
+  const sel=document.getElementById('macroSel');
+  sel.innerHTML='<option value="">Macros...</option>'+MACROS.map(m=>`<option value="${m.c.replace(/"/g,'&quot;')}">${m.n}</option>`).join('');
+}
+async function sendMacro(cmd){
+  pushHist(cmd);
+  await fetch('/api/serial/send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:cmd,newline:true,delay_ms:80})});
+  setTimeout(pollSerial,120);
+}
 function toggleMulti(){
   multiMode=!multiMode;
   document.getElementById('singleBar').style.display=multiMode?'none':'flex';
@@ -400,11 +424,13 @@ function pushHist(cmd){
   }catch(e){}
 }
 function setTab(t){
+  curTab=t;
   ['dash','ser','set'].forEach(k=>document.getElementById('pane-'+k).classList.toggle('on',t===k));
   document.getElementById('tabDash').classList.toggle('on',t==='dash');
   document.getElementById('tabSer').classList.toggle('on',t==='ser');
   document.getElementById('tabSet').classList.toggle('on',t==='set');
   window.scrollTo({top:0,behavior:'instant'});
+  if(t==='ser'&&authed)pollSerial();
 }
 function showLogin(show){
   document.getElementById('loginOverlay').classList.toggle('show',show);
@@ -427,36 +453,60 @@ function escHtml(s){return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(
 function renderSerial(){
   const f=(document.getElementById('serFilter').value||'').toLowerCase();
   const box=document.getElementById('uartLogBox');
-  const filt=f?lastSerLines.filter(l=>l.toLowerCase().includes(f)):lastSerLines;
-  if(!filt.length)return;
+  if(!lastSerLog)return;
+  const lines=lastSerLog.split('\n');
+  const filt=f?lines.filter(l=>l.toLowerCase().includes(f)):lines;
+  const atBot=(box.scrollHeight-box.scrollTop-box.clientHeight)<40;
   box.innerHTML=filt.map(l=>{
     let cls='';
-    if(l.includes('E (')||l.includes('ERROR')||l.includes('FAIL'))cls='ln-err';
+    if(l.includes('E (')||l.includes('ERROR')||l.includes('FAIL')||l.includes('error '))cls='ln-err';
     else if(l.includes('W (')||l.includes('WARN'))cls='ln-wrn';
     else if(l.startsWith('>'))cls='ln-tx';
     else if(l.includes('I (')||l.includes('[UART]'))cls='ln-ok';
     return `<div class="${cls}">${escHtml(l)}</div>`;
   }).join('');
-  box.scrollTop=box.scrollHeight;
+  if(atBot)box.scrollTop=box.scrollHeight;
 }
-function copySerial(){navigator.clipboard&&navigator.clipboard.writeText(lastSerLines.join('\n'));}
+function copySerial(){navigator.clipboard&&navigator.clipboard.writeText(lastSerLog);}
 function downloadSerial(){
-  const b=new Blob([lastSerLines.join('\n')],{type:'text/plain'});
+  const b=new Blob([lastSerLog],{type:'text/plain'});
   const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='mission-deck-uart.txt';a.click();
 }
-async function uartCtrl(op){await fetch('/api/uart/ctrl',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({op})});refresh();}
-async function setUartBaud(b){await fetch('/api/serial/baud',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({baud:Number(b)})});refresh();}
-async function sendRawHex(hex){await fetch('/api/serial/send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({raw_hex:hex})});setTimeout(refresh,150);}
+async function pollSerial(){
+  if(!authed)return;
+  try{
+    const r=await fetch('/api/serial');
+    if(r.status===401){authed=false;showLogin(true);return;}
+    const u=await r.json();
+    const ub=document.getElementById('uUartBadge');
+    ub.textContent=u.connected?('USB OTG: '+u.chip):'USB OTG IDLE';
+    ub.className='badge '+(u.connected?'on':'');
+    document.getElementById('uChipInfo').textContent=u.connected?('Direct USB-UART ('+u.vidpid+') · TCP :2323'+(u.tcp_client?' [CLI]':'')):'Direct USB-UART (Unplug Mimo & plug UART into OTG)';
+    document.getElementById('uBytes').textContent=(u.rx||0)+' / '+(u.tx||0)+' B';
+    const pb=document.getElementById('btnUartPause');
+    pb.textContent=u.paused?'Paused':'Pause';
+    pb.className='btn sm'+(u.paused?' warn':'');
+    if(u.baud && document.activeElement!==document.getElementById('uBaudSel'))document.getElementById('uBaudSel').value=String(u.baud);
+    if(u.seq!==lastSerSeq){
+      lastSerSeq=u.seq;
+      lastSerLog=u.log||'';
+      if(lastSerLog)renderSerial();
+      else document.getElementById('uartLogBox').textContent='Direct USB-UART ready (CP210x / CH340 / FTDI / PL2303 / USB-CDC)...';
+    }
+  }catch(e){}
+}
+async function clearSerial(){await fetch('/api/serial/clear',{method:'POST'});lastSerSeq=-1;lastSerLog='';pollSerial();}
+async function pulseReset(){await fetch('/api/serial/dtr_rts',{method:'POST',headers:{'Content-Type':'application/json'},body:'{"pulse_reset":true}'});setTimeout(pollSerial,250);}
+async function uartCtrl(op){await fetch('/api/uart/ctrl',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({op})});pollSerial();}
+async function setUartBaud(b){await fetch('/api/serial/baud',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({baud:Number(b)})});setTimeout(pollSerial,150);}
+async function sendRawHex(hex){await fetch('/api/serial/send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({raw_hex:hex})});setTimeout(pollSerial,120);}
 async function sendUartTx(){
   const inp=multiMode?document.getElementById('uartTxMulti'):document.getElementById('uartTxIn');
-  const raw=inp.value;if(!raw)return;inp.value='';
-  const lines=raw.split('\n');const delay=Math.max(0,Number(document.getElementById('txDelay').value)||0);
-  for(let i=0;i<lines.length;i++){
-    const l=lines[i];if(l.trim())pushHist(l.trim());
-    await fetch('/api/serial/send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({line:l})});
-    if(i<lines.length-1&&delay>0)await new Promise(res=>setTimeout(res,delay));
-  }
-  refresh();
+  const raw=inp.value;inp.value='';
+  if(raw.trim())pushHist(raw.split('\n')[0].trim());
+  const delay=Math.max(0,Number(document.getElementById('txDelay').value)||80);
+  await fetch('/api/serial/send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:raw,newline:true,delay_ms:delay})});
+  setTimeout(pollSerial,120);
 }
 async function sendAct(agentId,source,approvalId,action){
   await fetch('/api/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({agent_id:agentId,source,approval_id:approvalId,action})});
@@ -619,24 +669,20 @@ async function refresh(){
       document.getElementById('rtTarget').textContent=rt.target||'--';
       document.getElementById('rtState').textContent=rt.state_msg||'Idle';
     }
-    if(d.uart){
+    if(d.uart && curTab!=='ser'){
       const u=d.uart;
       const ub=document.getElementById('uUartBadge');
       ub.textContent=u.connected?('USB OTG: '+u.chip):'USB OTG IDLE';
       ub.className='badge '+(u.connected?'on':'');
-      document.getElementById('uChipInfo').textContent=u.connected?('Direct USB-UART ('+u.vidpid+') · TCP :2323'):'Direct USB-UART (Unplug Mimo & plug UART into OTG)';
-      document.getElementById('uBytes').textContent=(u.rx_bytes||0)+' / '+(u.tx_bytes||0)+' B';
-      const pb=document.getElementById('btnUartPause');
-      pb.textContent=u.paused?'Paused':'Pause';
-      pb.className='btn sm'+(u.paused?' warn':'');
-      if(Array.isArray(u.lines)&&u.lines.length){lastSerLines=u.lines;renderSerial();}
     }
   }catch(e){}
 }
+initMacros();
 loadHist();
 refresh();
 loadSavedWifi();
-setInterval(()=>{if(authed)refresh();},1500);
+setInterval(()=>{if(authed)refresh();},2000);
+setInterval(()=>{if(authed&&curTab==='ser')pollSerial();},400);
 </script>
 </body>
 </html>)HTML";

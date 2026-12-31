@@ -7,8 +7,7 @@
 #include "esp_err.h"
 #include "usb/usb_host.h"
 
-#define UART_LOG_MAX_LINES   256
-#define UART_LOG_LINE_LEN    112
+#define UART_MON_RING_SIZE   32768
 #define UART_TCP_PORT        2323
 
 typedef enum {
@@ -42,12 +41,15 @@ esp_err_t usb_uart_attach(usb_host_client_handle_t client, usb_device_handle_t d
 void usb_uart_detach(usb_device_handle_t dev);
 bool usb_uart_owns_device(usb_device_handle_t dev);
 
-void usb_uart_set_baudrate(uint32_t baud);
+esp_err_t usb_uart_set_baudrate(uint32_t baud);
+esp_err_t usb_uart_set_dtr_rts(bool dtr, bool rts);
+esp_err_t usb_uart_write_sync(const uint8_t *data, size_t len, uint32_t timeout_ms);
+void usb_uart_send_raw(const uint8_t *data, size_t len);
+void usb_uart_send_line(const char *line);
+
 void usb_uart_clear_log(void);
 void usb_uart_set_paused(bool paused);
 bool usb_uart_is_paused(void);
-void usb_uart_send_line(const char *line);
-void usb_uart_send_raw(const uint8_t *data, size_t len);
 uint32_t usb_uart_get_log_version(void);
-int usb_uart_copy_recent_lines(char dst[][UART_LOG_LINE_LEN], int max_lines);
+size_t usb_uart_get_monitor_log(char *out, size_t max_len, uint32_t *seq_out);
 void usb_uart_get_status(usb_uart_status_t *out);
