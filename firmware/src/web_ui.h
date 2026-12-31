@@ -171,7 +171,7 @@ details.acc[open] summary{border-bottom:1px solid rgba(255,255,255,.07)}
     <div class="brand">
       <span class="dot" id="dStatus"></span>
       <span id="pHost">Mission Deck</span>
-      <span class="ver" id="pVer">v3.8.0</span>
+      <span class="ver" id="pVer">v3.8.1</span>
     </div>
     <div class="seg">
       <button class="on" id="tabDash" onclick="setTab('dash')">Overview</button>
@@ -362,7 +362,7 @@ details.acc[open] summary{border-bottom:1px solid rgba(255,255,255,.07)}
     </details>
 
     <details class="acc">
-      <summary><span>Firmware OTA Update</span><span class="s-sub" id="otaVer">v3.8.0</span><span class="chev">&#9656;</span></summary>
+      <summary><span>Firmware OTA Update</span><span class="s-sub" id="otaVer">v3.8.1</span><span class="chev">&#9656;</span></summary>
       <div class="acc-body">
         <div class="row"><input id="otaFile" type="file" accept=".bin" style="flex:1"><button class="btn primary sm" onclick="uploadOta()">Upload OTA</button></div>
         <div id="otaMsg" style="font-size:11.5px;color:var(--mut)"></div>

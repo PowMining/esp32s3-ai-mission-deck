@@ -17,6 +17,7 @@ static const char *TAG = "usb_uart";
 #define VID_CP210X  0x10C4
 #define VID_CH34X   0x1A86
 #define VID_FTDI    0x0403
+#define VID_PL2303  0x067B
 
 static SemaphoreHandle_t s_lock = NULL;
 static SemaphoreHandle_t s_ctrl_done = NULL;
@@ -56,6 +57,7 @@ static const char *chip_name_str(uart_chip_type_t c)
     case UART_CHIP_CP210X:  return "CP210x";
     case UART_CHIP_CH34X:   return "CH34x";
     case UART_CHIP_FTDI:    return "FTDI";
+    case UART_CHIP_PL2303:  return "PL2303";
     case UART_CHIP_CDC_ACM: return "USB-CDC";
     default:                return "None";
     }
@@ -122,6 +124,29 @@ static void configure_uart_chip(uint32_t baud)
         uint32_t div = 3000000 / (baud ? baud : 115200);
         send_ctrl(0x40, 0x03, (uint16_t)(div & 0x3FFF), s_intf + 1, NULL, 0);
         send_ctrl(0x40, 0x04, 0x0008, s_intf + 1, NULL, 0); // 8N1
+    } else if (s_chip == UART_CHIP_PL2303) {
+        // Linux kernel drivers/usb/serial/pl2303.c standard HX/HXA/HXD init sequence
+        uint8_t dummy[1] = {0};
+        send_ctrl(0xC0, 0x01, 0x8484, 0x0000, dummy, 1);
+        send_ctrl(0x40, 0x01, 0x0404, 0x0000, NULL, 0);
+        send_ctrl(0xC0, 0x01, 0x8484, 0x0000, dummy, 1);
+        send_ctrl(0xC0, 0x01, 0x8383, 0x0000, dummy, 1);
+        send_ctrl(0xC0, 0x01, 0x8484, 0x0000, dummy, 1);
+        send_ctrl(0x40, 0x01, 0x0404, 0x0001, NULL, 0);
+        send_ctrl(0xC0, 0x01, 0x8484, 0x0000, dummy, 1);
+        send_ctrl(0xC0, 0x01, 0x8383, 0x0000, dummy, 1);
+        send_ctrl(0x40, 0x01, 0x0000, 0x0001, NULL, 0);
+        send_ctrl(0x40, 0x01, 0x0001, 0x0000, NULL, 0);
+        send_ctrl(0x40, 0x01, 0x0002, 0x0044, NULL, 0);
+        send_ctrl(0x40, 0x01, 0x0008, 0x0000, NULL, 0);
+        send_ctrl(0x40, 0x01, 0x0009, 0x0000, NULL, 0);
+        uint8_t lc[7] = {
+            (uint8_t)(baud & 0xFF), (uint8_t)((baud >> 8) & 0xFF),
+            (uint8_t)((baud >> 16) & 0xFF), (uint8_t)((baud >> 24) & 0xFF),
+            0x00, 0x00, 0x08 // 1 stop, no parity, 8 data bits
+        };
+        send_ctrl(0x21, 0x20, 0x0000, 0x0000, lc, 7);   // SET_LINE_CODING
+        send_ctrl(0x21, 0x22, 0x0003, 0x0000, NULL, 0); // DTR + RTS ON
     } else if (s_chip == UART_CHIP_CDC_ACM) {
         uint8_t lc[7] = {
             (uint8_t)(baud & 0xFF), (uint8_t)((baud >> 8) & 0xFF),
@@ -176,14 +201,25 @@ static void ingest_rx_bytes(const uint8_t *buf, int len)
             s_cur_line[s_cur_pos] = '\0';
             if (s_cur_pos > 0) push_line_locked(s_cur_line);
             s_cur_pos = 0;
+            s_cur_line[0] = '\0';
+        } else if (c == 0x08 || c == 0x7F) {
+            if (s_cur_pos > 0) {
+                s_cur_pos--;
+                s_cur_line[s_cur_pos] = '\0';
+                s_log_ver++;
+            }
         } else if (c >= 0x20 && c < 0x7F) {
             if (s_cur_pos < UART_LOG_LINE_LEN - 1) {
                 s_cur_line[s_cur_pos++] = (char)c;
+                s_cur_line[s_cur_pos] = '\0';
+                s_log_ver++;
             } else {
                 s_cur_line[s_cur_pos] = '\0';
                 push_line_locked(s_cur_line);
                 s_cur_pos = 0;
                 s_cur_line[s_cur_pos++] = (char)c;
+                s_cur_line[s_cur_pos] = '\0';
+                s_log_ver++;
             }
         }
     }
@@ -360,6 +396,7 @@ bool usb_uart_is_supported_device(const usb_device_desc_t *dd, const usb_config_
     if (dd->idVendor == VID_CP210X) chip = UART_CHIP_CP210X;
     else if (dd->idVendor == VID_CH34X) chip = UART_CHIP_CH34X;
     else if (dd->idVendor == VID_FTDI) chip = UART_CHIP_FTDI;
+    else if (dd->idVendor == VID_PL2303) chip = UART_CHIP_PL2303;
     else if (dd->bDeviceClass == 0x02) chip = UART_CHIP_CDC_ACM;
 
     uint8_t cur_if = 0, best_if = 0, ep_in = 0, ep_out = 0;
@@ -488,10 +525,17 @@ int usb_uart_copy_recent_lines(char dst[][UART_LOG_LINE_LEN], int max_lines)
 {
     if (!s_lock || !s_lines || max_lines <= 0) return 0;
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    int n = s_line_count < max_lines ? s_line_count : max_lines;
+    int has_cur = (s_cur_pos > 0) ? 1 : 0;
+    int want = max_lines - has_cur;
+    if (want < 0) want = 0;
+    int n = s_line_count < want ? s_line_count : want;
     int start = (s_line_head - n + UART_LOG_MAX_LINES) % UART_LOG_MAX_LINES;
     for (int i = 0; i < n; i++) {
         memcpy(dst[i], s_lines[(start + i) % UART_LOG_MAX_LINES], UART_LOG_LINE_LEN);
+    }
+    if (has_cur && n < max_lines) {
+        snprintf(dst[n], UART_LOG_LINE_LEN, "%s", s_cur_line);
+        n++;
     }
     xSemaphoreGive(s_lock);
     return n;

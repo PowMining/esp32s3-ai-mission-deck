@@ -17,6 +17,7 @@ typedef enum {
     UART_CHIP_CP210X,
     UART_CHIP_CH34X,
     UART_CHIP_FTDI,
+    UART_CHIP_PL2303,
 } uart_chip_type_t;
 
 typedef struct {
