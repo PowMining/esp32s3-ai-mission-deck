@@ -179,7 +179,7 @@ details.acc[open] summary{border-bottom:1px solid rgba(255,255,255,.07)}
     <div class="brand">
       <span class="dot" id="dStatus"></span>
       <span id="pHost">Mission Deck</span>
-      <span class="ver" id="pVer">v3.7.2</span>
+      <span class="ver" id="pVer">v3.7.3</span>
     </div>
     <div class="seg">
       <button class="on" id="tabDash" onclick="setTab('dash')">Overview</button>
@@ -450,7 +450,7 @@ details.acc[open] summary{border-bottom:1px solid rgba(255,255,255,.07)}
     <details class="acc">
       <summary>
         <span>Firmware OTA Update</span>
-        <span class="s-sub" id="otaVer">v3.7.2</span>
+        <span class="s-sub" id="otaVer">v3.7.3</span>
         <span class="chev">&#9656;</span>
       </summary>
       <div class="acc-body">

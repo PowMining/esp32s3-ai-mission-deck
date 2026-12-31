@@ -40,7 +40,7 @@ static int s_tx_tail = 0;
 
 // Static I/O scratch buffers (off stack so TLS 1.3 handshake never overflows stack!)
 static char s_ws_req[512];
-static char s_ws_resp[512];
+static char s_ws_resp[2048];
 static uint8_t s_io_rx[256];
 static uint8_t s_io_tx[128];
 
@@ -544,21 +544,27 @@ static void run_zorin_pty_session(const deck_config_t *cfg)
                         cfg->api_token[0] ? cfg->api_token : "",
                         cfg->api_token[0] ? "\r\n" : "");
 
-    // Read HTTP Upgrade response 1 byte at a time until \r\n\r\n so we NEVER consume WebSocket frame bytes!
+    // Read HTTP Upgrade response 1 byte at a time until \r\n\r\n (handles 700B+ Cloudflare headers!)
     bool hs_ok = false;
+    bool hdr_done = false;
     s_ws_resp[0] = '\0';
     if (ws_write_all(&link, (const uint8_t *)s_ws_req, (size_t)rlen) > 0) {
         size_t rpos = 0;
         int idle = 0;
-        while (rpos < sizeof(s_ws_resp) - 1 && idle < 100 && s_active && !s_reconnect_req) {
+        uint8_t tail[4] = {0, 0, 0, 0};
+        while (idle < 120 && s_active && !s_reconnect_req) {
             uint8_t ch = 0;
             int n = ws_read_some(&link, &ch, 1);
             if (n < 0) break;
             if (n > 0) {
                 idle = 0;
-                s_ws_resp[rpos++] = (char)ch;
-                s_ws_resp[rpos] = '\0';
-                if (rpos >= 4 && memcmp(s_ws_resp + rpos - 4, "\r\n\r\n", 4) == 0) {
+                if (rpos < sizeof(s_ws_resp) - 1) {
+                    s_ws_resp[rpos++] = (char)ch;
+                    s_ws_resp[rpos] = '\0';
+                }
+                tail[0] = tail[1]; tail[1] = tail[2]; tail[2] = tail[3]; tail[3] = ch;
+                if (tail[0] == '\r' && tail[1] == '\n' && tail[2] == '\r' && tail[3] == '\n') {
+                    hdr_done = true;
                     hs_ok = (strstr(s_ws_resp, " 101 ") != NULL);
                     break;
                 }
@@ -567,6 +573,7 @@ static void run_zorin_pty_session(const deck_config_t *cfg)
             }
         }
     }
+    (void)hdr_done;
 
     if (!hs_ok) {
         if (link.is_tls) esp_tls_conn_destroy(link.tls);
